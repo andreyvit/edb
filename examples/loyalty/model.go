@@ -5,6 +5,7 @@ import (
 	"reflect"
 
 	"github.com/andreyvit/edb"
+	"github.com/andreyvit/edb/edbindexing"
 	"github.com/andreyvit/evm/kvo"
 	"github.com/andreyvit/evm/values"
 )
@@ -40,22 +41,17 @@ var (
 	DBSchema              = &edb.Schema{}
 	customersByEmailIndex *edb.Index[string]
 	customersByTagIndex   *edb.Index[string]
-	CustomersTable        = edb.DefineTable(DBSchema, "customers", CustomerModel, func(b *edb.TableBuilder[uint64]) {
+
+	Customers = edb.DefineTable(DBSchema, "customers", CustomerModel, func(b *edb.TableBuilder[uint64]) {
 		b.SetRecordStorage(edb.RecordStorage{Format: edb.Fast2})
-		customersByEmailIndex = b.AddIndex[string]("by_email", func(_ *edb.Tx, _ values.Value, r kvo.Record, yield func(string)) {
-			if email := r.Get(Customer_Email); email != "" {
-				yield(email)
-			}
-		}, edb.IndexOptDeprecatedUnique)
-		customersByTagIndex = b.AddIndex[string]("by_tag", func(_ *edb.Tx, _ values.Value, r kvo.Record, yield func(string)) {
+		customersByEmailIndex = b.AddIndex("by_email", edbindexing.ByFieldIfNonZero(Customer_Email))
+		customersByTagIndex = b.AddIndex("by_tag", func(_ *edb.Tx, _ values.Value, r kvo.Record, yield func(string)) {
 			for tag := range r.Get(Customer_Tags).Iter() {
 				yield(tag)
 			}
 		})
-
 	})
-	Customers    = CustomersTable
-	CustomerRows = CustomersTable.Rows[Customer]()
+	CustomerRows = Customers.Rows[Customer]()
 )
 
 func PointBalance(r kvo.Record) int64 {

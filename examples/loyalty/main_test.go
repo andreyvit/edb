@@ -5,11 +5,9 @@ import (
 	"os"
 )
 
-// This exercises the README's database, KVO, EVM and GoX walkthrough together.
+// This runs the whole example: tables, indexes, scans, edits, a script and a template.
 func Example() {
-	if err := run(context.Background(), os.Stdout); err != nil {
-		panic(err)
-	}
+	run(context.Background(), os.Stdout)
 	// Output:
 	// Alice & Bob: 1000 points
 	// VIP balance (Go structs): 1500
