@@ -2,8 +2,10 @@ package evmcompiler
 
 import (
 	"fmt"
+	"go/ast"
 	"go/constant"
 	"go/format"
+	"go/parser"
 	"go/token"
 	"go/types"
 	"maps"
@@ -12,11 +14,22 @@ import (
 	"strings"
 
 	"github.com/andreyvit/edb/evm"
+	"golang.org/x/tools/go/ast/astutil"
 )
+
+// DeclarationOptions controls annotations in printed package declarations.
+type DeclarationOptions struct {
+	// Annotations selects comment lines for a function from its raw declaration comments.
+	Annotations func(path, name, doc string) []string
+}
 
 // PackageSource prints the importable package as Go declarations, using the
 // same types as Compile. KVO property names retain their schema spelling.
 func PackageSource(path string, packages ...evm.Package) (string, error) {
+	return (DeclarationOptions{}).PackageSource(path, packages...)
+}
+
+func (options DeclarationOptions) PackageSource(path string, packages ...evm.Package) (string, error) {
 	env, err := newTypeEnvironment(packages)
 	if err != nil {
 		return "", err
@@ -57,6 +70,27 @@ func PackageSource(path string, packages ...evm.Package) (string, error) {
 			records[r.Name] = r
 		}
 	}
+	docs := make(map[string]string)
+	if decl := env.packages[path]; decl != nil {
+		for _, source := range decl.Sources() {
+			file, err := parser.ParseFile(token.NewFileSet(), source.Name, source.Text, parser.ParseComments)
+			if err != nil {
+				return "", err
+			}
+			for _, d := range file.Decls {
+				if fn, ok := d.(*ast.FuncDecl); ok && fn.Recv == nil && fn.Doc != nil {
+					for _, line := range fn.Doc.List {
+						docs[fn.Name.Name] += line.Text + "\n"
+					}
+				}
+			}
+		}
+		for _, fn := range decl.Functions {
+			if fn.Doc != "" {
+				docs[fn.Name] = fn.Doc
+			}
+		}
+	}
 	var body strings.Builder
 	for _, name := range pkg.Scope().Names() {
 		obj := pkg.Scope().Lookup(name)
@@ -65,9 +99,25 @@ func PackageSource(path string, packages ...evm.Package) (string, error) {
 		}
 		switch o := obj.(type) {
 		case *types.TypeName:
+			if alias, ok := o.Type().(*types.Alias); ok {
+				if alias.TypeParams().Len() != 0 {
+					return "", fmt.Errorf("cannot describe generic alias %s", name)
+				}
+				fmt.Fprintf(&body, "type %s = %s\n", name, types.TypeString(alias.Rhs(), qual))
+				continue
+			}
 			t, ok := o.Type().(*types.Named)
 			if !ok {
 				return "", fmt.Errorf("cannot describe type %s", name)
+			}
+			declarationName := name
+			if params := t.TypeParams(); params.Len() != 0 {
+				var names []string
+				for i := 0; i < params.Len(); i++ {
+					param := params.At(i)
+					names = append(names, param.Obj().Name()+" "+types.TypeString(param.Constraint(), qual))
+				}
+				declarationName += "[" + strings.Join(names, ", ") + "]"
 			}
 			if r := records[name]; r != nil {
 				access := "read-only"
@@ -99,14 +149,14 @@ func PackageSource(path string, packages ...evm.Package) (string, error) {
 			} else {
 				switch u := t.Underlying().(type) {
 				case *types.Interface:
-					fmt.Fprintf(&body, "type %s interface {\n", name)
+					fmt.Fprintf(&body, "type %s interface {\n", declarationName)
 					for i := 0; i < u.NumMethods(); i++ {
 						m := u.Method(i)
 						fmt.Fprintf(&body, "%s%s\n", m.Name(), strings.TrimPrefix(types.TypeString(m.Type(), qual), "func"))
 					}
 					body.WriteString("}\n")
 				case *types.Struct:
-					fmt.Fprintf(&body, "type %s struct {\n", name)
+					fmt.Fprintf(&body, "type %s struct {\n", declarationName)
 					for i := 0; i < u.NumFields(); i++ {
 						f := u.Field(i)
 						if f.Exported() {
@@ -115,7 +165,7 @@ func PackageSource(path string, packages ...evm.Package) (string, error) {
 					}
 					body.WriteString("}\n")
 				default:
-					fmt.Fprintf(&body, "type %s %s\n", name, types.TypeString(t.Underlying(), qual))
+					fmt.Fprintf(&body, "type %s %s\n", declarationName, types.TypeString(t.Underlying(), qual))
 				}
 			}
 			for i := 0; i < t.NumMethods(); i++ {
@@ -125,6 +175,8 @@ func PackageSource(path string, packages ...evm.Package) (string, error) {
 					fmt.Fprintf(&body, "func (%s) %s%s\n", types.TypeString(sig.Recv().Type(), qual), m.Name(), strings.TrimPrefix(types.TypeString(sig, qual), "func"))
 				}
 			}
+		case *types.Var:
+			fmt.Fprintf(&body, "// Host-owned binding.\nvar %s %s\n", name, types.TypeString(o.Type(), qual))
 		case *types.Const:
 			typ := ""
 			if b, ok := o.Type().(*types.Basic); !ok || b.Info()&types.IsUntyped == 0 {
@@ -142,6 +194,11 @@ func PackageSource(path string, packages ...evm.Package) (string, error) {
 			}
 			fmt.Fprintf(&body, "const %s%s = %s\n", name, typ, literal)
 		case *types.Func:
+			if options.Annotations != nil {
+				for _, line := range options.Annotations(path, name, docs[name]) {
+					fmt.Fprintln(&body, line)
+				}
+			}
 			fmt.Fprintln(&body, types.ObjectString(o, qual))
 		}
 		body.WriteByte('\n')
@@ -152,11 +209,25 @@ func PackageSource(path string, packages ...evm.Package) (string, error) {
 		fmt.Fprintf(&src, "import %s %q\n", imports[p], p)
 	}
 	src.WriteString(body.String())
-	formatted, err := format.Source([]byte(src.String()))
+	files := token.NewFileSet()
+	file, err := parser.ParseFile(files, "api.go", src.String(), parser.ParseComments)
+	if err != nil {
+		return "", fmt.Errorf("parse %s declarations: %w", path, err)
+	}
+	// Rewrite syntax nodes, preserving literal strings and struct tags.
+	astutil.Apply(file, func(c *astutil.Cursor) bool {
+		if t, ok := c.Node().(*ast.InterfaceType); ok && t.Methods.NumFields() == 0 {
+			c.Replace(&ast.Ident{NamePos: t.Pos(), Name: "any"})
+			return false
+		}
+		return true
+	}, nil)
+	var formatted strings.Builder
+	err = format.Node(&formatted, files, file)
 	if err != nil {
 		return "", fmt.Errorf("render %s declarations: %w", path, err)
 	}
-	return string(formatted), nil
+	return formatted.String(), nil
 }
 
 // PackagePaths lists every import, including virtual standard packages.

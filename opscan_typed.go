@@ -196,10 +196,4 @@ func (s RowScan[Row, Key]) Entries() iter.Seq2[Key, *Row] {
 	}
 }
 
-func (s typedScan[Key]) record(c RawCursor) kvo.Record {
-	r, _, err := s.tx.record(s.table, c.RawKey(), c.RawRow())
-	if err != nil {
-		panic(err)
-	}
-	return r
-}
+func (s typedScan[Key]) record(c RawCursor) kvo.Record { return c.Record() }

@@ -1,3 +1,7 @@
+package plugin
+
+//gox:arg screen implicit
+//gox:arg palette implicit
 func Action(
     b *gox.Builder,
     screen *Screen,
@@ -7,9 +11,9 @@ func Action(
     after func(),
 ) {
     <button type="submit" data-key={item.Key} disabled={item.Disabled || screen.ReadOnly} class="action inline-flex items-center gap-2">
-        class(palette.Action)
+        b.Class(palette.Action)
         if item.Complete {
-            class("is-complete")
+            b.Class("is-complete")
         }
         body()
         after()

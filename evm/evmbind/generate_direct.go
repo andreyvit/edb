@@ -17,11 +17,18 @@ func writeDirect(line func(string, ...any), op *operation, ids map[*node]string,
 	line("%q:func(host any) evm.DirectFunc {", op.key)
 	inputs := op.args
 	if op.recv == nil {
-		params := []string{"*evm.Call"}
+		var params []string
+		if !op.packageFunction {
+			params = append(params, "*evm.Call")
+		}
 		for _, n := range inputs {
 			params = append(params, typ(n))
 		}
-		line("h:=host.(interface{%s(%s) %s})", op.name, strings.Join(params, ","), resultType)
+		if op.packageFunction {
+			line("h:=host.(func(%s) %s)", strings.Join(params, ","), resultType)
+		} else {
+			line("h:=host.(interface{%s(%s) %s})", op.name, strings.Join(params, ","), resultType)
+		}
 	} else {
 		inputs = append([]*node{op.recv}, inputs...)
 	}
@@ -53,17 +60,18 @@ func writeDirect(line func(string, ...any), op *operation, ids map[*node]string,
 		receiver := "h"
 		if op.recv != nil {
 			receiver, args = args[0], args[1:]
-		} else {
+		} else if !op.packageFunction {
 			args = append([]string{"c"}, args...)
 		}
 		var results []string
 		if result != nil {
 			results = []string{"out"}
 		}
-		writeInvocation(line, receiver+"."+op.name, args, results)
-		if slow {
-			line("f.CopyBack()")
+		target := receiver
+		if !op.packageFunction {
+			target += "." + op.name
 		}
+		writeInvocation(line, target, args, results)
 		if result == nil {
 			line("return v,nil")
 			return

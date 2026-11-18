@@ -61,12 +61,29 @@ func (c *compiler) collectClasses() {
 		case *ast.SelectorExpr:
 			name = f.Sel.Name
 		}
-		if name == "attr" || name == "Attr" {
+		if name == "attr" || name == "Attr" || name == "AttrOrOmit" {
 			if len(call.Args) < 2 {
 				return true
 			}
 			key := c.info.Types[unwrap(call.Args[len(call.Args)-2])].Value
 			if key == nil || key.Kind() != constant.String || constant.StringVal(key) != "class" {
+				return true
+			}
+		} else if name == "Add" {
+			selector, ok := call.Fun.(*ast.SelectorExpr)
+			if !ok {
+				return true
+			}
+			selection := c.info.Selections[selector]
+			if selection == nil {
+				return true
+			}
+			receiver := selection.Recv()
+			if ptr, ok := receiver.(*types.Pointer); ok {
+				receiver = ptr.Elem()
+			}
+			named, ok := types.Unalias(receiver).(*types.Named)
+			if !ok || named.Obj().Name() != "ClassList" || named.Obj().Pkg() == nil || named.Obj().Pkg().Path() != "github.com/andreyvit/edb/gox" {
 				return true
 			}
 		} else if name != "class" && name != "Class" {

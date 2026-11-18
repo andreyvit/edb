@@ -2,6 +2,7 @@ package gox
 
 import (
 	"fmt"
+	"reflect"
 	"strconv"
 	"strings"
 
@@ -90,6 +91,7 @@ type element struct {
 // Its opening tag remains mutable until the first child output. Do not retain it
 // after a render or use it concurrently.
 type Builder struct {
+	program               *evm.Program
 	attributeScratch      []renderedAttribute
 	classParts            []string
 	classBytes            int
@@ -104,7 +106,6 @@ type Builder struct {
 	attrbuf               []byte
 	attrBoolean, attrOmit bool
 }
-type builderKey struct{}
 type attributeKey struct{ tag, name string }
 
 func (b *Builder) append(s string) error {
@@ -219,8 +220,47 @@ func (b *Builder) Class(value string) error {
 	if b.attr != "" {
 		return fmt.Errorf("attribute helper called while evaluating an attribute")
 	}
+	if value == "" {
+		return nil
+	}
 	return b.setAttr("class", ht.EscapeString(value), false)
 }
+
+// Data sets a data-* attribute as escaped text, without URL or CSS filtering.
+// name is the suffix, for example "action" for data-action.
+func (b *Builder) Data(name, value string) error {
+	if b.attr != "" {
+		return fmt.Errorf("attribute helper called while evaluating an attribute")
+	}
+	if len(name) > b.options.MaxOutputBytes-5 || len(value) > b.options.MaxOutputBytes {
+		return evm.ErrOutput
+	}
+	if name == "" {
+		return fmt.Errorf("empty data attribute name")
+	}
+	for i := range len(name) {
+		if !nameByte(name[i]) {
+			return fmt.Errorf("invalid data attribute name %q", name)
+		}
+	}
+	escaped := ht.EscapeString(value)
+	if len(escaped) > b.options.MaxOutputBytes {
+		return evm.ErrOutput
+	}
+	return b.setAttr("data-"+strings.ToLower(name), escaped, false)
+}
+
+// AttrOrOmit sets an attribute unless value is nil or an empty string.
+// Named string types retain Attr's escaping and trusted-content handling.
+// An empty value does nothing, preserving any existing attribute.
+func (b *Builder) AttrOrOmit(name string, value any) error {
+	v := reflect.ValueOf(value)
+	if !v.IsValid() || v.Kind() == reflect.String && v.Len() == 0 {
+		return nil
+	}
+	return b.Attr(name, value)
+}
+
 func (b *Builder) Attr(name string, value any) error {
 	if b.attr != "" {
 		return fmt.Errorf("attribute helper called while evaluating an attribute")
@@ -325,13 +365,11 @@ func (b *Builder) step(id int) error {
 		}
 		b.tags = append(b.tags, element{name: op.name, pending: true, void: op.void, attrs: op.attrs, shared: len(op.attrs) > 0, prefix: op.text})
 		b.content = op.content
-		if op.void {
+		if op.void && !voidTags[op.name] {
 			if err := b.flush(); err != nil {
 				return err
 			}
-			if !voidTags[op.name] {
-				return b.append("</" + op.name + ">")
-			}
+			return b.append("</" + op.name + ">")
 		}
 	case opSetAttr:
 		if b.attr != "" {
@@ -348,14 +386,12 @@ func (b *Builder) step(id int) error {
 		b.tags = append(b.tags, element{name: op.name, pending: true, void: op.void, attrs: op.attrs, shared: len(op.attrs) > 0})
 	case opFinish:
 		b.content = op.content
-		if op.void {
+		if op.void && !voidTags[b.tags[len(b.tags)-1].name] {
 			name := b.tags[len(b.tags)-1].name
 			if err := b.flush(); err != nil {
 				return err
 			}
-			if !voidTags[name] {
-				return b.append("</" + name + ">")
-			}
+			return b.append("</" + name + ">")
 		}
 	case opClose:
 		if b.attr != "" || !op.input.Accepts(b.content) {

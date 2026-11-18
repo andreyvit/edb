@@ -322,7 +322,7 @@ func (db *DB) Tx(metadata TxMetadata, writable bool, f func(tx *Tx) error) error
 }
 
 type panicked struct {
-	reason interface{}
+	reason any
 	stack  string
 }
 

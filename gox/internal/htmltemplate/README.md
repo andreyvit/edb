@@ -8,3 +8,7 @@ otherwise unchanged when updating.
 Copied escaping, transition and trusted-content tests as well. The test for
 disabling meta-refresh URL escaping is omitted because this copy always enables
 that protection. Package-qualified error expectations use the local package name.
+
+Trusted content types alias the standard `html/template` types, so native helpers
+and GoX share type identity. `stdlib_content.go` embeds the Go 1.27.3 declarations
+for binding generation; it is not compiled into a second set of Go types.

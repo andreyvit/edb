@@ -18,25 +18,14 @@ func readPtrCount(f *evmbind.Frame, v values.Value) *api.Count {
 	if v.P == nil {
 		return nil
 	}
-	if v.R == values.NativeAddress {
-		return (*api.Count)(v.P)
+	if v.R != values.NativeAddress {
+		panic("native pointer *Count requires native storage")
 	}
-	if old := f.Object("*Count", v.P); old != nil {
-		return old.(*api.Count)
-	}
-	x := new(api.Count)
-	f.Remember("*Count", v.P, x, func() { storeTypeCount(f, v, *x) })
-	*x = readTypeCount(f, evmbind.Field(v, 0, false))
-	return x
+	return (*api.Count)(v.P)
 }
 func writePtrCount(f *evmbind.Frame, x *api.Count) values.Value {
 	if x == nil {
 		return values.Value{}
-	}
-	if f != nil {
-		if p := f.Origin(x); p != nil {
-			return values.Value{P: p}
-		}
 	}
 	return values.Value{R: values.NativeAddress, P: unsafe.Pointer(x)}
 }
@@ -44,25 +33,14 @@ func readPtrRow(f *evmbind.Frame, v values.Value) *api.Row {
 	if v.P == nil {
 		return nil
 	}
-	if v.R == values.NativeAddress {
-		return (*api.Row)(v.P)
+	if v.R != values.NativeAddress {
+		panic("native pointer *Row requires native storage")
 	}
-	if old := f.Object("*Row", v.P); old != nil {
-		return old.(*api.Row)
-	}
-	x := new(api.Row)
-	f.Remember("*Row", v.P, x, func() { storeTypeRow(f, v, *x) })
-	*x = readTypeRow(f, evmbind.Field(v, 0, true))
-	return x
+	return (*api.Row)(v.P)
 }
 func writePtrRow(f *evmbind.Frame, x *api.Row) values.Value {
 	if x == nil {
 		return values.Value{}
-	}
-	if f != nil {
-		if p := f.Origin(x); p != nil {
-			return values.Value{P: p}
-		}
 	}
 	return values.Value{R: values.NativeAddress, P: unsafe.Pointer(x)}
 }
@@ -139,8 +117,29 @@ func storeTypeRow(f *evmbind.Frame, v values.Value, x api.Row) {
 	*(*values.Value)(values.CellAt(v.P, 6)) = writeScalarFloat64(f, x.Amount)
 	*(*values.Value)(values.CellAt(v.P, 7)) = writeScalarUint16(f, x.Bits)
 }
-func readstrings(f *evmbind.Frame, v values.Value) []string {
-	return f.Strings(v)
+func readCollection8(f *evmbind.Frame, v values.Value) []any {
+	return ([]any)(unsafe.Slice((*any)(evmbind.NativeSliceData(v, reflect.TypeFor[any]())), int(v.SliceCap()))[:int(v.SliceLen())])
+}
+func writeCollection8(f *evmbind.Frame, x []any) values.Value {
+	if uint64(cap(x)) > 1<<32-1 {
+		panic("native slice exceeds VM capacity")
+	}
+	return values.SliceValue(unsafe.Pointer(unsafe.SliceData(x)), uint32(len(x)), uint32(cap(x)))
+}
+func readCollection9(f *evmbind.Frame, v values.Value) []string {
+	return ([]string)(unsafe.Slice((*string)(evmbind.NativeSliceData(v, reflect.TypeFor[string]())), int(v.SliceCap()))[:int(v.SliceLen())])
+}
+func writeCollection9(f *evmbind.Frame, x []string) values.Value {
+	if uint64(cap(x)) > 1<<32-1 {
+		panic("native slice exceeds VM capacity")
+	}
+	return values.SliceValue(unsafe.Pointer(unsafe.SliceData(x)), uint32(len(x)), uint32(cap(x)))
+}
+func readScalarAny(f *evmbind.Frame, v values.Value) any {
+	return f.DecodeAny(v)
+}
+func writeScalarAny(f *evmbind.Frame, x any) values.Value {
+	return f.EncodeAny(x)
 }
 func readScalarBool(f *evmbind.Frame, v values.Value) bool {
 	return bool(v.AsBool())
@@ -169,8 +168,11 @@ func readScalarInt(f *evmbind.Frame, v values.Value) int {
 func writeScalarInt(f *evmbind.Frame, x int) values.Value {
 	return values.Int(int64(x))
 }
-func readjsonObject(f *evmbind.Frame, v values.Value) map[string]any {
-	return f.JSONObject(v)
+func readCollection16(f *evmbind.Frame, v values.Value) map[string]any {
+	return *(*map[string]any)(unsafe.Pointer(&v.P))
+}
+func writeCollection16(f *evmbind.Frame, x map[string]any) values.Value {
+	return values.Value{P: *(*unsafe.Pointer)(unsafe.Pointer(&x))}
 }
 func readScalarString(f *evmbind.Frame, v values.Value) string {
 	return string(v.AsString())
@@ -205,7 +207,7 @@ var fieldsTypeRow = nativebind.GeneratedFields{Type: reflect.TypeFor[api.Row](),
 	{Name: "Amount", Get: func(p unsafe.Pointer) values.Value { return values.Float(float64((*(api.Row))(p).Amount)) }, Set: func(p unsafe.Pointer, v values.Value) { (*(api.Row))(p).Amount = float64(v.AsFloat()) }},
 	{Name: "Bits", Get: func(p unsafe.Pointer) values.Value { return values.Uint(uint64((*(api.Row))(p).Bits)) }, Set: func(p unsafe.Pointer, v values.Value) { (*(api.Row))(p).Bits = uint16(v.R) }},
 }}
-var Bindings = evmbind.Static{Fingerprint: "9e1c6385dabf605a6c7394171de2f204edf5b58057067e744a1dd88dfc95f6bb",
+var Bindings = evmbind.Static{Fingerprint: "3b2fe1871cdc37e1f05bd60826438f71419450444a8c293dd19d6a0a48ff15ba",
 	Fields: map[string]*nativebind.GeneratedFields{
 		"Detail": &fieldsTypeDetail,
 		"Row":    &fieldsTypeRow,
@@ -291,7 +293,7 @@ var Bindings = evmbind.Static{Fingerprint: "9e1c6385dabf605a6c7394171de2f204edf5
 			f.Receiver.(api.Context).Mark()
 		},
 		"Context.Observe": func(f *evmbind.Frame) {
-			f.Receiver.(api.Context).Observe(readstrings(f, f.Argument(1)), readjsonObject(f, f.Argument(2)))
+			f.Receiver.(api.Context).Observe(readCollection9(f, f.Argument(1)), readCollection16(f, f.Argument(2)))
 		},
 		"Context.ResetMark": func(f *evmbind.Frame) {
 			f.Receiver.(api.Context).ResetMark()
@@ -307,7 +309,7 @@ var Bindings = evmbind.Static{Fingerprint: "9e1c6385dabf605a6c7394171de2f204edf5
 			f.Receiver.(api.Observer).Mark()
 		},
 		"Observer.Observe": func(f *evmbind.Frame) {
-			f.Receiver.(api.Observer).Observe(readstrings(f, f.Argument(1)), readjsonObject(f, f.Argument(2)))
+			f.Receiver.(api.Observer).Observe(readCollection9(f, f.Argument(1)), readCollection16(f, f.Argument(2)))
 		},
 		"Observer.ResetMark": func(f *evmbind.Frame) {
 			f.Receiver.(api.Observer).ResetMark()
@@ -389,7 +391,6 @@ var Bindings = evmbind.Static{Fingerprint: "9e1c6385dabf605a6c7394171de2f204edf5
 					argx := readPtrRow(&f, x)
 					argy := readTypeCount(&f, y)
 					out := argx.Bump(argy)
-					f.CopyBack()
 					v = writeTypeCount(nil, out)
 					return v, nil
 				}
@@ -408,7 +409,6 @@ var Bindings = evmbind.Static{Fingerprint: "9e1c6385dabf605a6c7394171de2f204edf5
 					argx := readPtrRow(&f, x)
 					argy := readTypeCount(&f, y)
 					argx.Mark(argy)
-					f.CopyBack()
 					return v, nil
 				}
 				argx := (*api.Row)(x.P)
@@ -425,7 +425,6 @@ var Bindings = evmbind.Static{Fingerprint: "9e1c6385dabf605a6c7394171de2f204edf5
 					argx := readPtrRow(&f, x)
 					argy := readTypeLabel(&f, y)
 					out := argx.Tagged(argy)
-					f.CopyBack()
 					v = writeScalarBool(nil, out)
 					return v, nil
 				}
@@ -444,7 +443,6 @@ var Bindings = evmbind.Static{Fingerprint: "9e1c6385dabf605a6c7394171de2f204edf5
 					argx := readPtrRow(&f, x)
 					argy := readPtrRow(&f, y)
 					out := argx.Choose(argy)
-					f.CopyBack()
 					v = writePtrRow(&f, out)
 					return v, nil
 				}

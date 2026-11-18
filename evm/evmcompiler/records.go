@@ -16,22 +16,27 @@ import (
 )
 
 type recordProperty struct {
-	owner *evm.RecordType
-	prop  kvo.PropImpl
+	owner         *evm.RecordType
+	prop          kvo.PropImpl
+	valueReceiver bool
 }
 
-func (p recordProperty) method() string { return fmt.Sprintf("Evm$key%d", p.prop.Code()) }
+func (p recordProperty) method() string {
+	if p.valueReceiver {
+		return fmt.Sprintf("Evm$value%d", p.prop.Code())
+	}
+	return fmt.Sprintf("Evm$key%d", p.prop.Code())
+}
 
 // The public type check sees KVO properties. SSA sees opaque handles and
 // typed address intrinsics. Go itself schedules assignment evaluation,
 // compound assignments and increments before the intrinsics are lowered.
-func (e *typeEnvironment) declareRecords(pkg *types.Package, records []*evm.RecordType) error {
+func (e *typeEnvironment) declareRecordIdentities(pkg *types.Package, records []*evm.RecordType) error {
 	type identity struct {
 		model   *kvo.Model
 		mutable bool
 	}
 	byModel := map[identity]*evm.RecordType{}
-	names := map[*evm.RecordType]*types.Named{}
 	for _, r := range records {
 		if r == nil || r.Model == nil || r.Pointer == nil || r.Pointer.Repr() != recordRepr(r) || !token.IsExported(r.Name) || !token.IsIdentifier(r.Name) {
 			return fmt.Errorf("invalid KVO record declaration")
@@ -46,20 +51,58 @@ func (e *typeEnvironment) declareRecords(pkg *types.Package, records []*evm.Reco
 			return fmt.Errorf("duplicate type %s", r.Name)
 		}
 		named := types.NewNamed(obj, nil, nil)
-		names[r] = named
+		if err := e.bindNative(r.Value, named); err != nil {
+			return err
+		}
 		if err := e.bindNative(r.Pointer, types.NewPointer(named)); err != nil {
 			return err
 		}
 	}
+	return nil
+}
+
+func (e *typeEnvironment) defineRecords(pkg *types.Package, records []*evm.RecordType) error {
+	type nativeScalar struct {
+		typ       *values.Type
+		ambiguous bool
+	}
+	scalars := make(map[reflect.Type]nativeScalar)
+	for typ, decl := range e.nativeTypes {
+		shape := decl.decl.Shape
+		if decl.decl.Name == "" || decl.decl.ScalarBase == nil || shape.Native == nil {
+			continue
+		}
+		key := shape.Native.GoType
+		if key == nil || key.PkgPath() == "" || key.Name() == "" {
+			continue
+		}
+		old, exists := scalars[key]
+		scalars[key] = nativeScalar{typ: typ, ambiguous: old.ambiguous || exists && old.typ != typ}
+	}
+	type identity struct {
+		model   *kvo.Model
+		mutable bool
+	}
+	byModel := map[identity]*evm.RecordType{}
+	names := map[*evm.RecordType]*types.Named{}
+	for _, r := range records {
+		byModel[identity{r.Model, r.Mutable}] = r
+		names[r] = pkg.Scope().Lookup(r.Name).Type().(*types.Named)
+	}
 	for _, r := range records {
 		named := names[r]
-		sealType := types.Type(types.NewPointer(types.Typ[types.Uint8]))
-		if !r.Mutable {
-			sealType = types.NewInterfaceType(nil, nil).Complete()
+		sealType := types.Type(types.NewInterfaceType(nil, nil).Complete())
+		if !r.Mutable && r.NativeAllocation != nil {
+			element := types.Type(types.Typ[types.Uint8])
+			if !r.NativeAllocation.Comparable() {
+				element = types.NewSignatureType(nil, nil, nil, nil, nil, false)
+			}
+			sealType = types.NewArray(element, 0)
 		}
 		seal := types.NewField(token.NoPos, pkg, "seal"+r.Name, sealType, false)
 		fields := []*types.Var{seal}
 		selectors := map[string]bool{seal.Name(): true}
+		var fieldErr error
 		var fieldType func(kvo.AnyType) types.Type
 		fieldType = func(k kvo.AnyType) types.Type {
 			if child := k.Model(); child != nil {
@@ -71,15 +114,40 @@ func (e *typeEnvironment) declareRecords(pkg *types.Package, records []*evm.Reco
 			for path, pkg := range e.packages {
 				for _, shared := range pkg.SharedTypes {
 					if native, ok := k.(interface{ NativeType() reflect.Type }); ok && shared.Native == native.NativeType() {
-						if _, err := e.Import(path); err != nil {
+						if _, err := e.importPackage(path); err != nil {
+							fieldErr = err
 							return nil
 						}
 						return e.toGo[shared.Type]
 					}
 				}
 			}
+			if native, ok := k.(interface{ NativeType() reflect.Type }); ok {
+				entry := scalars[native.NativeType()]
+				if entry.ambiguous {
+					fieldErr = fmt.Errorf("ambiguous native scalar %s", native.NativeType())
+					return nil
+				}
+				scalar := entry.typ
+				if scalar != nil {
+					// Scalar identities are declared before record fields. Importing
+					// their consumer functions here can cycle back into this model.
+					if _, err := e.declarePackage(e.nativeTypes[scalar].pkg); err != nil {
+						fieldErr = err
+						return nil
+					}
+					t := e.toGo[scalar]
+					if t == nil {
+						fieldErr = fmt.Errorf("native scalar %s is not declared", scalar.Name())
+					}
+					return t
+				}
+			}
 			if scalar := evm.RecordScalarType(k); scalar != nil {
-				t, _ := e.goType(scalar, pkg)
+				t, err := e.goType(scalar, pkg)
+				if err != nil {
+					fieldErr = err
+				}
 				return t
 			}
 			switch k := k.(type) {
@@ -102,6 +170,9 @@ func (e *typeEnvironment) declareRecords(pkg *types.Package, records []*evm.Reco
 		selectorTypes := make(map[kvo.PropCode]types.Type)
 		for _, prop := range r.Model.AllProps() {
 			t := fieldType(prop.AnyType())
+			if fieldErr != nil {
+				return fmt.Errorf("%s.%s: %w", r.Name, prop.Name(), fieldErr)
+			}
 			if t == nil {
 				if r.SchemaView {
 					continue
@@ -111,7 +182,7 @@ func (e *typeEnvironment) declareRecords(pkg *types.Package, records []*evm.Reco
 			if prop.Code() >= evm.VMFieldBase || !token.IsIdentifier(prop.Name()) || prop.Name() == "_" || prop.Name() == seal.Name() {
 				return fmt.Errorf("invalid KVO property %s.%s", r.Name, prop.Name())
 			}
-			property := recordProperty{r, prop}
+			property := recordProperty{owner: r, prop: prop}
 			if e.recordFacade {
 				selectorTypes[prop.Code()] = t
 			} else {
@@ -121,6 +192,14 @@ func (e *typeEnvironment) declareRecords(pkg *types.Package, records []*evm.Reco
 				fn := types.NewFunc(token.NoPos, pkg, property.method(), sig)
 				named.AddMethod(fn)
 				e.recordMethods[fn] = property
+				if !r.Mutable {
+					property.valueReceiver = true
+					recv := types.NewVar(token.NoPos, pkg, "", named)
+					res := types.NewVar(token.NoPos, pkg, "", t)
+					fn := types.NewFunc(token.NoPos, pkg, property.method(), types.NewSignatureType(recv, nil, nil, nil, types.NewTuple(res), false))
+					named.AddMethod(fn)
+					e.recordMethods[fn] = property
+				}
 			}
 		}
 		if e.recordFacade {
@@ -135,7 +214,7 @@ func (e *typeEnvironment) declareRecords(pkg *types.Package, records []*evm.Reco
 				selectors[name] = true
 				field := types.NewField(token.NoPos, e.guest, name, t, false)
 				fields = append(fields, field)
-				e.recordFields[field] = recordProperty{r, prop}
+				e.recordFields[field] = recordProperty{owner: r, prop: prop}
 			}
 		}
 		named.SetUnderlying(types.NewStruct(fields, nil))
@@ -177,7 +256,21 @@ func rewriteRecordFields(file *ast.File, info *types.Info, fields map[*types.Var
 		if !ok {
 			return true
 		}
+		_, pointer := sel.Recv().Underlying().(*types.Pointer)
+		prop.valueReceiver = !prop.owner.Mutable && !pointer
+		if prop.valueReceiver && info.Types[s.X].Addressable() {
+			switch ast.Unparen(s.X).(type) {
+			case *ast.SelectorExpr, *ast.IndexExpr:
+				// Read addressable aggregate rows without copying their native value.
+				s.X = &ast.ParenExpr{X: &ast.UnaryExpr{Op: token.AND, X: s.X}}
+				prop.valueReceiver = false
+			}
+		}
 		s.Sel = &ast.Ident{NamePos: s.Sel.Pos(), Name: prop.method()}
+		if prop.valueReceiver {
+			c.Replace(&ast.CallExpr{Fun: s})
+			return true
+		}
 		c.Replace(&ast.StarExpr{Star: s.Pos(), X: &ast.CallExpr{Fun: s}})
 		return true
 	})
@@ -202,9 +295,19 @@ func (f *lowerer) recordInstruction(ins ssa.Instruction) bool {
 	kind := evm.ExtendedGetKey
 	switch i := ins.(type) {
 	case *ssa.Call:
-		_, _, ok := f.recordRef(i)
+		_, property, ok := f.recordRef(i)
 		if !ok {
 			return false
+		}
+		if property.valueReceiver {
+			receiver := i.Call.Args[0]
+			if hasJSON(property.prop.AnyType()) {
+				f.c.registerJSONTypes(i.Pos())
+			}
+			f.extended(evm.ExtendedGetKey, f.shape(i.Type()), f.regs[receiver], f.regs[i], property.prop.Code(), evm.RecordValueReceiver, f.shape(receiver.Type()))
+			ops := f.c.module.ExtendedOps
+			ops[len(ops)-1].Record = property.owner
+			return true
 		}
 		for _, use := range *i.Referrers() {
 			switch u := use.(type) {
@@ -420,9 +523,6 @@ func (e *typeEnvironment) rewriteRecordOperations(file *ast.File, info *types.In
 }
 
 func recordRepr(r *evm.RecordType) values.Repr {
-	if r.Mutable {
-		return values.Pointer
-	}
 	return values.Pair
 }
 func (e *typeEnvironment) isReadRecord(t *values.Type) bool {
@@ -434,4 +534,34 @@ func (e *typeEnvironment) isReadRecord(t *values.Type) bool {
 		}
 	}
 	return false
+}
+
+// A new defined type would inherit the opaque Go facade but not its row
+// representation. Type aliases preserve the original identity and are allowed.
+func (c *typedCompiler) checkRecordDerivedTypes(info *types.Info) {
+	if info == nil {
+		return
+	}
+	for _, obj := range info.Defs {
+		name, ok := obj.(*types.TypeName)
+		if !ok || name.IsAlias() {
+			continue
+		}
+		t := name.Type().Underlying()
+		if p, ok := t.(*types.Pointer); ok {
+			t = p.Elem().Underlying()
+		}
+		if _, ok := t.(*types.Struct); !ok {
+			continue
+		}
+		for _, pkg := range c.env.packages {
+			for _, row := range pkg.Records {
+				original := c.env.toGo[row.Value]
+				if original != nil && name.Type() != original && types.Identical(t, original.Underlying()) {
+					c.fail(name.Pos(), "cannot define a new type based on model row %s; use a type alias", row.Name)
+					break
+				}
+			}
+		}
+	}
 }

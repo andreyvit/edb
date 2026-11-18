@@ -196,6 +196,9 @@ func (e *Editor) flush() {
 }
 
 func (e *Editor) setPackedField(step row2.Step, value values.Value, enc row2.Encoding) {
+	if enc == row2.Timestamp && value.P != nil && value.R != 12 {
+		value = values.Time(value.AsTime())
+	}
 	if e.packedMode == sharedPackedEdit {
 		e.detachCollection(step.Key)
 		e.detachChild(step.Key)

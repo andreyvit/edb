@@ -136,9 +136,54 @@ func TestTimestampEVM(t *testing.T) {
 		t.Fatalf("timestamp loop allocates per read: one=%g thousand=%g", one, many)
 	}
 
+	for _, base := range []kvo.Record{r.Clone(), r.Fastest().Clone(), kvo.Encoded(row2.Open(b.Encode(nil, reflect.ValueOf(src).Elem(), row2.Fast2))).WithModel(m).Fastest(), kvo.Encoded(row2.Open(b.Encode(nil, reflect.ValueOf(src).Elem(), row2.Fast2))).WithModel(m), kvo.Encoded(row2.Open(b.Encode(nil, reflect.ValueOf(src).Elem(), row2.Compact2))).WithModel(m)} {
+		for _, stamp := range []time.Time{time.Now(), time.Date(2026, 11, 14, 18, 0, 0, 123, time.FixedZone("shop", 14400)), time.Date(2500, 1, 1, 0, 0, 0, 123, time.UTC)} {
+			edited := base.Clone().Edit()
+			edited.SetValue(at.Code(), values.NativeTime(stamp))
+			if edited.Get(at) != stamp.UTC() {
+				t.Fatal("native time SetValue changed instant", edited.Get(at), stamp)
+			}
+			edited.FastSetPathValue([]row2.Step{{Key: at.Code()}}, values.NativeTime(stamp))
+			if edited.Get(at) != stamp.UTC() {
+				t.Fatal("native time FastSetPathValue changed instant", edited.Get(at), stamp)
+			}
+			edited.SetAs([]row2.Step{{Key: at.Code()}}, values.NativeTime(stamp), row2.Timestamp)
+			if edited.Get(at) != stamp.UTC() {
+				t.Fatal("native time raw assignment changed instant", edited.Get(at), stamp)
+			}
+			err := vm.Run(ctx, "Write", []values.Value{scope.EditRecord(m, edited), values.NativeTime(stamp)}, nil)
+			if err != nil || edited.Get(at) != stamp.UTC() {
+				t.Fatal("native time record assignment changed instant", edited.Get(at), stamp, err)
+			}
+		}
+	}
 	e := r.Edit()
 	changed := time.Unix(123, 456)
 	if err := vm.Run(ctx, "Write", []values.Value{scope.EditRecord(m, e), values.Time(changed)}, nil); err != nil || !e.Get(at).Equal(changed) {
 		t.Fatal(e.Get(at), err)
+	}
+}
+
+func TestNativeTimeStoredAsInstant(t *testing.T) {
+	for _, layout := range []row2.Layout{row2.Fast2, row2.Compact2} {
+		for _, stamp := range []time.Time{time.Now(), time.Date(2026, 11, 14, 18, 0, 0, 123, time.FixedZone("shop", 14400)), time.Date(2500, 1, 1, 0, 0, 0, 123, time.FixedZone("future", 18000))} {
+			var w row2.Writer
+			w.Begin(0, "", row2.Object, layout)
+			w.Put(1, "", values.NativeTime(stamp), row2.Timestamp)
+			w.Finish(true)
+			var initial row2.Writer
+			initial.Begin(0, "", row2.Object, layout)
+			initial.Put(1, "", values.Time(time.Unix(123, 0)), row2.Timestamp)
+			initial.Finish(true)
+			editor := row2.Edit(row2.Open(initial.BytesWritten()))
+			editor.Set([]row2.Step{{Key: 1}}, values.NativeTime(stamp), row2.Timestamp)
+			if got := editor.Get([]row2.Step{{Key: 1}}, row2.Timestamp).AsTime(); got != stamp.UTC() {
+				t.Fatal("native time edit changed instant", got, stamp)
+			}
+			got := row2.Open(w.BytesWritten()).Get(1, row2.Timestamp).AsTime()
+			if got != stamp.UTC() {
+				t.Fatal("native time did not normalize at database boundary", got, stamp)
+			}
+		}
 	}
 }

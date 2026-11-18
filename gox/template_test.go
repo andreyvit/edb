@@ -10,6 +10,7 @@ import (
 	"unsafe"
 
 	"github.com/andreyvit/edb/evm"
+	"github.com/andreyvit/edb/evm/evmcompiler"
 	"github.com/andreyvit/edb/gox"
 	"github.com/andreyvit/edb/kvo"
 	"github.com/andreyvit/edb/kvo/codec/row2"
@@ -17,7 +18,8 @@ import (
 )
 
 func TestGoXPreparationAndHelper(t *testing.T) {
-	source := `func Page(b *gox.Builder,
+	source := `package plugin
+func Page(b *gox.Builder,
  name string,
  count int,
 ) {
@@ -29,7 +31,7 @@ func TestGoXPreparationAndHelper(t *testing.T) {
    name
    "!"
   </p>
-  for i := 0; i < count; i++ {
+  for i := 0; (i < count); i++ {
    <span>{i}</span>
   }
  </section>
@@ -71,7 +73,8 @@ func render(t *testing.T, source string, args ...values.Value) string {
 	return got
 }
 func TestContextualEscaping(t *testing.T) {
-	source := `func Page(b *gox.Builder, value string) {
+	source := `package plugin
+func Page(b *gox.Builder, value string) {
  <a href={value} title={value}>{value}</a>
  <img srcset={value}>
  <div style="color: {value}"></div>
@@ -101,7 +104,8 @@ func TestContextualEscaping(t *testing.T) {
 	}
 }
 func TestNilOutputAndStrict(t *testing.T) {
-	source := `func Page(b *gox.Builder) {
+	source := `package plugin
+func Page(b *gox.Builder) {
  var customer *Customer
  <p>
   "before"
@@ -124,7 +128,7 @@ func TestNilOutputAndStrict(t *testing.T) {
 	if err != nil || got != "<p>beforeafter</p>" || len(diagnostics) != 1 {
 		t.Fatalf("%q %v %v", got, err, diagnostics)
 	}
-	if diagnostics[0].Position.File != "nil.gox" || diagnostics[0].Position.Line != 5 {
+	if diagnostics[0].Position.File != "nil.gox" || diagnostics[0].Position.Line != 6 {
 		t.Fatalf("position: %+v", diagnostics)
 	}
 	_, err = p.Render(context.Background(), nil, gox.RenderOptions{Strict: true})
@@ -133,7 +137,8 @@ func TestNilOutputAndStrict(t *testing.T) {
 	}
 }
 func TestAttributesFromHelper(t *testing.T) {
-	source := `func Page(b *gox.Builder, disabled bool) {
+	source := `package plugin
+func Page(b *gox.Builder, disabled bool) {
  <button class="base">
   decorate(disabled)
   "Save"
@@ -152,9 +157,12 @@ func TestAttributesFromHelper(t *testing.T) {
 }
 func TestRejectsBrokenStructureAndTypes(t *testing.T) {
 	for _, source := range []string{
-		`func Page(b *gox.Builder) {` + "\n" + `<div>` + "\n" + `if true {` + "\n" + `</div>` + "\n" + `} }`,
-		`func Page(b *gox.Builder) {` + "\n" + `<p>{unknown}</p>` + "\n" + `}`,
-		`func Page(b *gox.Builder) {` + "\n" + `<script type={"x"}>const x=1;</script>` + "\n" + `}`,
+		`package plugin
+func Page(b *gox.Builder) {` + "\n" + `<div>` + "\n" + `if true {` + "\n" + `</div>` + "\n" + `} }`,
+		`package plugin
+func Page(b *gox.Builder) {` + "\n" + `<p>{unknown}</p>` + "\n" + `}`,
+		`package plugin
+func Page(b *gox.Builder) {` + "\n" + `<script type={"x"}>const x=1;</script>` + "\n" + `}`,
 	} {
 		_, err := gox.Compile("bad.gox", source)
 		if err == nil {
@@ -165,9 +173,10 @@ func TestRejectsBrokenStructureAndTypes(t *testing.T) {
 
 func TestComponentsSlotsAndImplicitInputs(t *testing.T) {
 	sources := map[string]string{
-		"page.gox": `func Page(b *gox.Builder, page string) {
+		"page.gox": `package plugin
+func Page(b *gox.Builder, page string) {
  <main>
-  for i:=0;i<2;i++ {
+  for i:=0;(i<2);i++ {
    <Wrapper label={fmt.Sprintf("item %d",i)}>
     <slot-body>
      page
@@ -177,14 +186,18 @@ func TestComponentsSlotsAndImplicitInputs(t *testing.T) {
   }
  </main>
  }`,
-		"wrapper.gox": `func Wrapper(b *gox.Builder, page string, label string, body func()) {
+		"wrapper.gox": `package plugin
+//gox:arg page implicit
+func Wrapper(b *gox.Builder, page string, label string, body func()) {
  <Button label={label}>
   <slot-body>
    body()
   </slot-body>
  </Button>
  }`,
-		"button.gox": `func Button(b *gox.Builder, page string,label string,body func()) {
+		"button.gox": `package plugin
+//gox:arg page implicit
+func Button(b *gox.Builder, page string,label string,body func()) {
  <button title={page}>
   label
   ": "
@@ -210,7 +223,8 @@ func TestComponentsSlotsAndImplicitInputs(t *testing.T) {
 	}
 }
 func TestLocalAndPolymorphicComponents(t *testing.T) {
-	source := `func Page(b *gox.Builder, prefix string) {
+	source := `package plugin
+func Page(b *gox.Builder, prefix string) {
  item := func(value string) {
   <b>
    prefix
@@ -229,7 +243,8 @@ func TestLocalAndPolymorphicComponents(t *testing.T) {
 	}
 }
 func TestLexicalAndWhitespaceBoundaries(t *testing.T) {
-	source := "" + `func Page(b *gox.Builder) {
+	source := `package plugin
+func Page(b *gox.Builder) {
  text := ` + "`" + `
  <div>not markup</div>
  ` + "`" + `
@@ -252,7 +267,8 @@ func TestRenderHelpersCanChangeImplementation(t *testing.T) {
 		`func greeting(name string) gox.HTML { return gox.HTML("<b>" + name + "</b>") }`,
 		`func greeting(b *gox.Builder,name string) { b.HTML(gox.HTML("<b>" + name + "</b>")) }`,
 	} {
-		source := `func Page(b *gox.Builder, name string) {
+		source := `package plugin
+func Page(b *gox.Builder, name string) {
  <p>
   greeting(name)
  </p>
@@ -264,12 +280,13 @@ func TestRenderHelpersCanChangeImplementation(t *testing.T) {
 	}
 }
 func TestControlFlowAndClasses(t *testing.T) {
-	source := `func Page(b *gox.Builder) {
+	source := `package plugin
+func Page(b *gox.Builder) {
  <ul class="list">
-  for i:=0;i<4;i++ {
+  for i:=0;(i<4);i++ {
    if i==0 {continue}
    <li>
-    class("row active")
+    b.Class("row active")
     if i==2 {continue}
     i
     if i==3 {break}
@@ -300,7 +317,8 @@ func TestControlFlowAndClasses(t *testing.T) {
 	if !names["list"] || !names["row"] || !names["active"] {
 		t.Fatal(tmpl.Classes)
 	}
-	if got := render(t, `func Page(b *gox.Builder) {
+	if got := render(t, `package plugin
+func Page(b *gox.Builder) {
  <div />
  <p> {"ok"} </p>
  }`); got != `<div></div><p>ok</p>` {
@@ -308,7 +326,8 @@ func TestControlFlowAndClasses(t *testing.T) {
 	}
 }
 func TestPipelinesAndTypedSlots(t *testing.T) {
-	source := `func Page(b *gox.Builder, name string) {
+	source := `package plugin
+func Page(b *gox.Builder, name string) {
  <section>
   name | upper
   name | withPrefix("!")
@@ -339,7 +358,8 @@ func TestKVOInputs(t *testing.T) {
 	name := kvo.NewProp(schema, 1, "name", kvo.TMachineString, nil)
 	model := kvo.NewModel(schema, entity, func(b *kvo.ModelBuilder) { b.Prop(schema.MustPropByCode(name)) })
 	pkg := evm.Package{Path: "db", Records: []*evm.RecordType{evm.NewRecordType("Customer", model, false)}}
-	tmpl, err := gox.Compile("record.gox", `func Page(b *gox.Builder, customer *db.Customer) {
+	tmpl, err := gox.Compile("record.gox", `package plugin
+func Page(b *gox.Builder, customer *db.Customer) {
  <p>{customer.name}</p>
  }`, pkg)
 	if err != nil {
@@ -363,7 +383,8 @@ func TestKVOInputs(t *testing.T) {
 }
 func TestLinkingLimitsAndConcurrency(t *testing.T) {
 	pkg := evm.Package{Path: "host", Functions: []evm.ExternalFunction{{Name: "Label", Signature: evm.Signature{Results: []*values.Type{values.StringType}}}}}
-	tmpl, err := gox.Compile("host.gox", `func Page(b *gox.Builder) {
+	tmpl, err := gox.Compile("host.gox", `package plugin
+func Page(b *gox.Builder) {
  <p>{host.Label()}</p>
  }`, pkg)
 	if err != nil {
@@ -400,7 +421,8 @@ func TestLinkingLimitsAndConcurrency(t *testing.T) {
 	}
 }
 func BenchmarkRender(b *testing.B) {
-	source := `func Page(b *gox.Builder, rows []string) {
+	source := `package plugin
+func Page(b *gox.Builder, rows []string) {
  <ul>
   for _, name := range rows {
    <li class="row">
@@ -417,7 +439,7 @@ func BenchmarkRender(b *testing.B) {
 	if err != nil {
 		b.Fatal(err)
 	}
-	helperTemplate, err := gox.Compile("helper.gox", strings.ReplaceAll(source, `<li class="row">`, "<li>\n class(\"row\")"))
+	helperTemplate, err := gox.Compile("helper.gox", strings.ReplaceAll(source, `<li class="row">`, "<li>\n b.Class(\"row\")"))
 	if err != nil {
 		b.Fatal(err)
 	}
@@ -466,7 +488,8 @@ func BenchmarkRender(b *testing.B) {
 }
 
 func TestInlineContextsNilAndSourceErrors(t *testing.T) {
-	source := `func Page(b *gox.Builder) {
+	source := `package plugin
+func Page(b *gox.Builder) {
  var customer *Customer
  <a title="prefix {customer.Name} suffix">{"ok"}</a>
  <script>const name={=customer.Name};const text="{=customer.Name}";</script>
@@ -476,7 +499,8 @@ func TestInlineContextsNilAndSourceErrors(t *testing.T) {
 	if got != `<a>ok</a><script>const name= null ;const text="";</script>` {
 		t.Fatal(got)
 	}
-	source = `// Header comment
+	source = `package plugin
+// Header comment
  func Page(b *gox.Builder,
   n int,
  ) {
@@ -491,7 +515,7 @@ func TestInlineContextsNilAndSourceErrors(t *testing.T) {
 		t.Fatal(err)
 	}
 	_, err = p.Render(context.Background(), []values.Value{values.Int(0)}, gox.RenderOptions{})
-	if !errors.Is(err, evm.ErrDivideByZero) || !strings.Contains(err.Error(), "division.gox:5") {
+	if !errors.Is(err, evm.ErrDivideByZero) || !strings.Contains(err.Error(), "division.gox:6") {
 		t.Log(tmpl.GeneratedSource)
 		var execution *evm.ExecutionError
 		if errors.As(err, &execution) {
@@ -501,7 +525,8 @@ func TestInlineContextsNilAndSourceErrors(t *testing.T) {
 	}
 }
 func TestAutoimportShadowingAndTypeSwitch(t *testing.T) {
-	source := `func Page(b *gox.Builder) {
+	source := `package plugin
+func Page(b *gox.Builder) {
  fmt := struct{Title string}{"local"}
  var value any = "hello"
  <div>
@@ -520,7 +545,8 @@ func TestAutoimportShadowingAndTypeSwitch(t *testing.T) {
 }
 
 func TestTextAndCSSFormats(t *testing.T) {
-	text, err := (gox.Options{Format: gox.TextFormat}).Compile("message.gox", `func Page(b *gox.Builder, name string) {
+	text, err := (gox.Options{Format: gox.TextFormat}).Compile("message.gox", `package plugin
+func Page(b *gox.Builder, name string) {
  "Hello, "
  name
  "!\n"
@@ -536,7 +562,8 @@ func TestTextAndCSSFormats(t *testing.T) {
 	if err != nil || got != "Hello, <Alice>!\n" {
 		t.Fatalf("%q %v", got, err)
 	}
-	css, err := (gox.Options{Format: gox.CSSFormat}).Compile("theme.gox", `func Page(b *gox.Builder, color string) {
+	css, err := (gox.Options{Format: gox.CSSFormat}).Compile("theme.gox", `package plugin
+func Page(b *gox.Builder, color string) {
  ".button { color: "
  color
  "; }"
@@ -555,7 +582,8 @@ func TestTextAndCSSFormats(t *testing.T) {
 }
 
 func TestNilGuardsPreserveEvaluationOrder(t *testing.T) {
-	source := `func Page(b *gox.Builder) {
+	source := `package plugin
+func Page(b *gox.Builder) {
  var customer *Customer
  calls:=0
  next:=func() *Customer {calls++;return nil}
@@ -572,7 +600,8 @@ func TestNilGuardsPreserveEvaluationOrder(t *testing.T) {
 	if got != `<div>falsetruetrue1</div>` {
 		t.Fatal(got)
 	}
-	got = render(t, `func Page(b *gox.Builder) {
+	got = render(t, `package plugin
+func Page(b *gox.Builder) {
  var customer *Customer
  <div>
   greet(customer.Name)
@@ -587,7 +616,8 @@ func TestNilGuardsPreserveEvaluationOrder(t *testing.T) {
 }
 
 func TestBuilderHelperEscapingAndTagLifetime(t *testing.T) {
-	source := `func Page(b *gox.Builder, name, url string) {
+	source := `package plugin
+func Page(b *gox.Builder, name, url string) {
  <div>
   link(name,url)
  </div>
@@ -601,9 +631,10 @@ func TestBuilderHelperEscapingAndTagLifetime(t *testing.T) {
 	if got := render(t, source, values.String("<Alice>"), values.String("javascript:alert(1)")); got != `<div><a href="#ZgotmplZ">&lt;Alice&gt;</a></div>` {
 		t.Fatal(got)
 	}
-	got := render(t, `func Page(b *gox.Builder) {
+	got := render(t, `package plugin
+func Page(b *gox.Builder) {
  <button disabled>
-  attr("disabled",false)
+  b.Attr("disabled",false)
   icon()
  </button>
  }
@@ -614,10 +645,11 @@ func TestBuilderHelperEscapingAndTagLifetime(t *testing.T) {
 	if got != `<button><img src="https://example.com/icon.png"></button>` {
 		t.Fatal(got)
 	}
-	tmpl, err := gox.Compile("late.gox", `func Page(b *gox.Builder) {
+	tmpl, err := gox.Compile("late.gox", `package plugin
+func Page(b *gox.Builder) {
  <p>
   "text"
-  class("late")
+  b.Class("late")
  </p>
  }`)
 	if err != nil {
@@ -634,9 +666,15 @@ func TestBuilderHelperEscapingAndTagLifetime(t *testing.T) {
 
 func FuzzCompileGoX(f *testing.F) {
 	for _, source := range []string{
-		`func Page(b *gox.Builder) {}`, `func Page(b *gox.Builder) {` + "\n" + `<p>{"hello"}</p>` + "\n" + `}`, `func Page(b *gox.Builder, x *X) {` + "\n" + `<p>{x.Name}</p>` + "\n" + `} type X struct{Name string}`,
-		`func Page(b *gox.Builder) {` + "\n" + `<Unknown />` + "\n" + `}`, `func Page(b *gox.Builder, x int) {` + "\n" + `<div>{x + "bad"}</div>` + "\n" + `}`,
-		`func Page(b *gox.Builder) {` + "\n" + `<script>const x={=unknown};</script>` + "\n" + `}`,
+		`package plugin
+func Page(b *gox.Builder) {}`, `package plugin
+func Page(b *gox.Builder) {` + "\n" + `<p>{"hello"}</p>` + "\n" + `}`, `package plugin
+func Page(b *gox.Builder, x *X) {` + "\n" + `<p>{x.Name}</p>` + "\n" + `} type X struct{Name string}`,
+		`package plugin
+func Page(b *gox.Builder) {` + "\n" + `<Unknown />` + "\n" + `}`, `package plugin
+func Page(b *gox.Builder, x int) {` + "\n" + `<div>{x + "bad"}</div>` + "\n" + `}`,
+		`package plugin
+func Page(b *gox.Builder) {` + "\n" + `<script>const x={=unknown};</script>` + "\n" + `}`,
 	} {
 		f.Add(source)
 	}
@@ -650,22 +688,26 @@ func FuzzCompileGoX(f *testing.F) {
 
 func TestRenderingEffectsCannotBypassContextualEscaping(t *testing.T) {
 	for _, source := range []string{
-		`func Page(b *gox.Builder, payload string) {
+		`package plugin
+func Page(b *gox.Builder, payload string) {
  <script>{=hidden(payload)}</script>
  }
  func hidden(b *gox.Builder,payload string)int {b.Text(payload);return 0}`,
-		`func Page(b *gox.Builder, payload string) {
+		`package plugin
+func Page(b *gox.Builder, payload string) {
  <a title={hidden(payload)}>{"ok"}</a>
  }
  func hidden(b *gox.Builder,payload string)string {b.Text(payload);return "value"}`,
-		`func Page(b *gox.Builder, payload string) {
+		`package plugin
+func Page(b *gox.Builder, payload string) {
  body := func() {
   <p>{payload}</p>
  }
  <script>{=invoke(body)}</script>
  }
  func invoke(body func())int {body();return 0}`,
-		`func Page(b *gox.Builder, payload string) {
+		`package plugin
+func Page(b *gox.Builder, payload string) {
  <host>
   <slot-body>
    payload
@@ -676,7 +718,8 @@ func TestRenderingEffectsCannotBypassContextualEscaping(t *testing.T) {
   <script>{=invoke(body)}</script>
  }
  func invoke(body func())int {body();return 0}`,
-		`func Page(b *gox.Builder, payload string) {
+		`package plugin
+func Page(b *gox.Builder, payload string) {
  <host>
   <slot-body>
    "alert(1);"
@@ -687,7 +730,8 @@ func TestRenderingEffectsCannotBypassContextualEscaping(t *testing.T) {
   <script>{=invoke(body)}</script>
  }
  func invoke(body func())int {body();return 0}`,
-		`func Page(b *gox.Builder, payload string) {
+		`package plugin
+func Page(b *gox.Builder, payload string) {
  <host>
   <slot-body>
    payload
@@ -715,7 +759,8 @@ func TestRenderingEffectsCannotBypassContextualEscaping(t *testing.T) {
 }
 
 func TestRenderingClosureCannotReturnValue(t *testing.T) {
-	_, err := gox.Compile("effect.gox", `func Page(b *gox.Builder) {
+	_, err := gox.Compile("effect.gox", `package plugin
+func Page(b *gox.Builder) {
  body := func()int {
   <p>{"unsafe"}</p>
   return 0
@@ -728,7 +773,8 @@ func TestRenderingClosureCannotReturnValue(t *testing.T) {
 }
 
 func TestUnicodeAndNativeScriptDelimiters(t *testing.T) {
-	source := `func Page(b *gox.Builder) {
+	source := `package plugin
+func Page(b *gox.Builder) {
  <p title={"Привет 🌍"}>{"Здравствуйте"}</p>
  <script>const k="K";const s={="</script>"};const z="</scriptish>";</SCRIPT>
  <style />
@@ -743,11 +789,12 @@ func TestUnicodeAndNativeScriptDelimiters(t *testing.T) {
 }
 
 func TestStaticClassInventory(t *testing.T) {
-	tmpl, err := gox.Compile("classes.gox", `func Page(b *gox.Builder, tone string) {
+	tmpl, err := gox.Compile("classes.gox", `package plugin
+func Page(b *gox.Builder, tone string) {
  const spacing = "px-4 " + "py-2"
  <div class="base bg-{tone} {"rounded"} suffix">
-  class(spacing)
-  attr("class", "font-bold")
+  b.Class(spacing)
+  b.Attr("class", "font-bold")
  </div>
  }`)
 	if err != nil {
@@ -765,9 +812,10 @@ func TestStaticClassInventory(t *testing.T) {
 	if len(seen) != 6 || !tmpl.DynamicClasses {
 		t.Fatalf("%v dynamic=%v", tmpl.Classes, tmpl.DynamicClasses)
 	}
-	tmpl, err = gox.Compile("static.gox", `func Page(b *gox.Builder) {
+	tmpl, err = gox.Compile("static.gox", `package plugin
+func Page(b *gox.Builder) {
  <div>
-  class("static")
+  b.Class("static")
  </div>
  }`)
 	if err != nil {
@@ -779,7 +827,8 @@ func TestStaticClassInventory(t *testing.T) {
 }
 
 func TestRootComponentReturningHTML(t *testing.T) {
-	got := render(t, `func Page(b *gox.Builder) {
+	got := render(t, `package plugin
+func Page(b *gox.Builder) {
  <hello />
  }
  func hello() gox.HTML { return gox.HTML("<p>hello</p>") }`)
@@ -789,7 +838,8 @@ func TestRootComponentReturningHTML(t *testing.T) {
 }
 
 func TestNestedAndEmptySlots(t *testing.T) {
-	got := render(t, `func Page(b *gox.Builder) {
+	got := render(t, `package plugin
+func Page(b *gox.Builder) {
  <panel>
   <slot-body>
    <panel>
@@ -813,19 +863,22 @@ func TestNestedAndEmptySlots(t *testing.T) {
 
 func TestRendererFunctionsAsValues(t *testing.T) {
 	sources := map[string]string{
-		"page.gox": `func Page(b *gox.Builder, title string) {
+		"page.gox": `package plugin
+func Page(b *gox.Builder, title string) {
  chosen := Button
- <Wrapper component={chosen} />
+ <Wrapper component={chosen} title={title} />
  <div>
-  Button()
+  Button(title)
  </div>
  }`,
-		"button.gox": `func Button(b *gox.Builder, title string) {
+		"button.gox": `package plugin
+func Button(b *gox.Builder, title string) {
  <button>{title}</button>
  }`,
-		"wrapper.gox": `func Wrapper(b *gox.Builder, component func(b *gox.Builder,title string),title string) {
+		"wrapper.gox": `package plugin
+func Wrapper(b *gox.Builder, component func(b *gox.Builder,title string),title string) {
  <section>
-  <component />
+  <component title={title} />
  </section>
  }`,
 	}
@@ -843,5 +896,127 @@ func TestRendererFunctionsAsValues(t *testing.T) {
 	}
 	if got != `<section><button>Save</button></section><div><button>Save</button></div>` {
 		t.Fatal(got)
+	}
+}
+
+func TestRetainedRenderer(t *testing.T) {
+	tmpl, err := gox.CompileFiles("page.gox", map[string]string{
+		"page.gox": `package plugin
+func Page(b *gox.Builder, title string) {
+ <p>{title}</p>
+ }`,
+		"main.go": `package plugin
+import "github.com/andreyvit/edb/gox"
+func Choose(title string)func(*gox.Builder){return func(b *gox.Builder){Page(b,title)}}
+func Invalid()func()int{return func()int{return 1}}
+`,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	p, err := tmpl.Link()
+	if err != nil {
+		t.Fatal(err)
+	}
+	var out [1]values.Value
+	vm := evm.New(p.EVM())
+	if err := vm.Run(context.Background(), "Choose", []values.Value{values.String("<hello>")}, out[:]); err != nil {
+		t.Fatal(err)
+	}
+	fn, err := p.EVM().FunctionValue(out[0])
+	if err != nil {
+		t.Fatal(err)
+	}
+	if gox.ProgramOf(fn.Program()) != p {
+		t.Fatal("callable lost GoX runtime")
+	}
+	second, err := tmpl.Link()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if gox.ProgramOf(second.EVM()) != second || second == p {
+		t.Fatal("links share GoX runtime")
+	}
+	plainModule, err := evmcompiler.Compile("plain.go", "package plugin\nfunc Main() {}")
+	if err != nil {
+		t.Fatal(err)
+	}
+	plain, err := evm.Link(plainModule)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if gox.ProgramOf(plain) != nil {
+		t.Fatal("plain EVM acquired GoX metadata")
+	}
+
+	if err := vm.Reset(); err != nil {
+		t.Fatal(err)
+	}
+	for i := 0; i < 2; i++ {
+		got, err := p.RenderFunction(context.Background(), fn, nil, gox.RenderOptions{Strict: true})
+		if err != nil || got != "<p>&lt;hello&gt;</p>" {
+			t.Fatalf("%s %v", got, err)
+		}
+	}
+	if _, err := p.RenderFunction(context.Background(), fn, nil, gox.RenderOptions{MaxOutputBytes: 2, Strict: true}); err == nil {
+		t.Fatal("output limit ignored")
+	}
+	got, err := p.RenderFunction(context.Background(), fn, nil, gox.RenderOptions{Strict: true})
+	if err != nil || got != "<p>&lt;hello&gt;</p>" {
+		t.Fatalf("after failure: %s %v", got, err)
+	}
+	if err := vm.Run(context.Background(), "Invalid", nil, out[:]); err != nil {
+		t.Fatal(err)
+	}
+	invalid, err := p.EVM().FunctionValue(out[0])
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := p.RenderFunction(context.Background(), invalid, nil, gox.RenderOptions{}); err == nil {
+		t.Fatal("invalid renderer accepted")
+	}
+	other, err := tmpl.Link()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := other.RenderFunction(context.Background(), fn, nil, gox.RenderOptions{}); !errors.Is(err, evm.ErrFunction) {
+		t.Fatal(err)
+	}
+	if _, err := p.RenderFunction(context.Background(), nil, nil, gox.RenderOptions{}); !errors.Is(err, evm.ErrNilFunction) {
+		t.Fatal(err)
+	}
+}
+
+func TestMarkupIndependentOfLines(t *testing.T) {
+	for _, body := range []string{`<p>name<strong>"VIP"</strong></p>`, "<p>\nname\n<strong>\n\"VIP\"\n</strong>\n</p>"} {
+		if got := render(t, "package plugin\nfunc Page(b *gox.Builder, name string) {"+body+"}", values.String("<Alice>")); got != "<p>&lt;Alice&gt;<strong>VIP</strong></p>" {
+			t.Fatal(got)
+		}
+	}
+}
+
+func TestMarkupLexicalModes(t *testing.T) {
+	got := render(t, `package plugin
+func Page(b *gox.Builder) {
+ call := func(f func()) { f() }
+ <section>
+ call(func() { <p>(1 < 2)</p> })
+ for i := 0; (i < 2); i++ { <i>i</i> }
+ <b title={1 < 2}>([]string{"no", "yes"}[1])</b>
+ <em>1 << 2</em><em>1 <= 2</em>
+ <span>"<fake>" /* </fake> */</span>
+ <>
+ "tail" // <fake>
+ </>
+ </section>
+}`)
+	want := `<section><p>true</p><i>0</i><i>1</i><b title="true">yes</b><em>4</em><em>true</em><span>&lt;fake&gt;</span>tail</section>`
+	if got != want {
+		t.Fatalf("got %q, want %q", got, want)
+	}
+	for _, body := range []string{`<p>1 < 2</p>`, `<p>"x"`, `<p>(1 < 2]</p>`, `<p>unknown</p>`} {
+		if _, err := gox.Compile("bad.gox", "package plugin\nfunc Page(b *gox.Builder) {"+body+"}"); err == nil {
+			t.Errorf("accepted %s", body)
+		}
 	}
 }

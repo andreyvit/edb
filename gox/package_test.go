@@ -39,7 +39,8 @@ func TestCompilationEntryPoints(t *testing.T) {
 			return (gox.Options{}).CompileSources(map[string]string{"page.gox": s})
 		}},
 	}
-	const source = `// A builder-taking helper is not a render entry.
+	const source = `package plugin
+// A builder-taking helper is not a render entry.
 func label(b *gox.Builder, name string) string { return name }
 func Page(b *gox.Builder, name string) {
  <p class="greeting">{label(name)}</p>
@@ -75,11 +76,11 @@ func Page(b *gox.Builder, name string) {
 				t.Fatalf("output limit: %v", err)
 			}
 			for _, bad := range []struct{ source, message string }{
-				{"// anonymous renderers are not Go declarations\n() {\n <p />\n}", "page.gox:2:1: expected declaration"},
-				{"func Page() {\n <p />\n}", "page.gox:1:1: rendering functions require an explicit first *gox.Builder parameter"},
-				{"func Page(b *gox.Builder) int {\n <p />\n return 1\n}", "page.gox:1:1: rendering functions must not return values"},
-				{"// source positions survive preprocessing\nfunc Page(b *gox.Builder) {\n <p>{missing}</p>\n}", "page.gox:3:"},
-				{"func Page(b *gox.Builder) {\n <p title={}>\n}", "page.gox:2:"},
+				{"package plugin\n// anonymous renderers are not Go declarations\n() {\n <p />\n}", "page.gox:3:1: expected declaration"},
+				{"package plugin\nfunc Page() {\n <p />\n}", "page.gox:2:1: rendering functions require an explicit first *gox.Builder parameter"},
+				{"package plugin\nfunc Page(b *gox.Builder) int {\n <p />\n return 1\n}", "page.gox:2:1: rendering functions must not return values"},
+				{"package plugin\n// source positions survive preprocessing\nfunc Page(b *gox.Builder) {\n <p>{missing}</p>\n}", "page.gox:4:"},
+				{"package plugin\nfunc Page(b *gox.Builder) {\n <p title={}>\n}", "page.gox:3:"},
 				{source + strings.Repeat(" ", evmcompiler.MaxSourceSize), "combined GoX sources exceed"},
 			} {
 				if _, err := compiler.compile(bad.source); err == nil || !strings.Contains(err.Error(), bad.message) {
@@ -93,15 +94,15 @@ func Page(b *gox.Builder, name string) {
 func TestNamedPackage(t *testing.T) {
 	sources := map[string]string{
 		"main.go": `package main
-import "gox"
+import "github.com/andreyvit/edb/gox"
 import "strings"
 func Main(b *gox.Builder, name string) { Page(b, strings.ToUpper(name)) }
 `,
 		"page.gox": `package main
 func Page(b *gox.Builder, name string) {
  <section>
-  Title()
-  <Title />
+  Title(name)
+  <Title name={name} />
   <a href={name}>{name}</a>
  </section>
 }
@@ -127,7 +128,7 @@ func Title(b *gox.Builder, name string) {
 	if want := `<section><h1>JAVASCRIPT:&lt;HI&gt;</h1><h1>JAVASCRIPT:&lt;HI&gt;</h1><a href="#ZgotmplZ">JAVASCRIPT:&lt;HI&gt;</a></section>`; got != want {
 		t.Fatalf("got %s, want %s", got, want)
 	}
-	// Go imports are file-local, and calls outside elements remain ordinary Go.
+	// Go imports are file-local, and unmarked inputs remain required.
 	sources["title.gox"] = `package main
 func Title(b *gox.Builder, name string) {
  Page()
@@ -147,14 +148,15 @@ func Main() string { return strings.ToUpper("x") }`
 }
 
 func TestNamedAmbient(t *testing.T) {
-	tmpl, err := gox.CompileSources(map[string]string{"ambient.gox": `
+	tmpl, err := gox.CompileSources(map[string]string{"ambient.gox": `package plugin
+
 func AmbientTest(b *gox.Builder) {
  var ambient *evmruntime.Ambient
  delta := map[string]any{"label": "parent", "n": 42}
  ambient = ambient.CloneWith(delta)
  delta["label"] = "mutated"
  child := ambient.CloneWith(map[string]any{"label": "child", "n": nil})
- <p>{ambient.Get("label")}{"/"}{child.Get("label")}{"/"}{ambient.Get("n")}{"/"}{child.Get("n") == nil}</p>
+ <p>ambient.Get("label"); "/"; child.Get("label"); "/"; ambient.Get("n"); "/"; child.Get("n") == nil; </p>
 }
 
 `})
@@ -173,15 +175,15 @@ func AmbientTest(b *gox.Builder) {
 
 func TestNamedSourcePositions(t *testing.T) {
 	for _, directive := range []string{"//line forged.go:400", "/*line forged.go:400*/"} {
-		_, err := gox.CompileSources(map[string]string{"view.gox": directive + `
+		_, err := gox.CompileSources(map[string]string{"view.gox": "package plugin\n" + directive + `
 func Page(b *gox.Builder) {
  <p>{unknown}</p>
 }
 `})
-		if err == nil || !strings.Contains(err.Error(), "view.gox:3:") || strings.Contains(err.Error(), "forged.go") {
+		if err == nil || !strings.Contains(err.Error(), "view.gox:4:") || strings.Contains(err.Error(), "forged.go") {
 			t.Fatalf("%s: %v", directive, err)
 		}
-		tmpl, err := gox.CompileSources(map[string]string{"view.gox": directive + `
+		tmpl, err := gox.CompileSources(map[string]string{"view.gox": "package plugin\n" + directive + `
 type Person struct { Name string }
 func Page(b *gox.Builder) {
  var p *Person
@@ -197,7 +199,7 @@ func Page(b *gox.Builder) {
 		}
 		var reports []gox.Diagnostic
 		_, err = p.RenderFunc(context.Background(), "Page", nil, gox.RenderOptions{Report: func(d gox.Diagnostic) { reports = append(reports, d) }})
-		if err != nil || len(reports) != 1 || reports[0].Position.File != "view.gox" || reports[0].Position.Line != 5 {
+		if err != nil || len(reports) != 1 || reports[0].Position.File != "view.gox" || reports[0].Position.Line != 6 {
 			t.Fatalf("runtime positions: %+v: %v", reports, err)
 		}
 	}
@@ -208,7 +210,8 @@ func TestNamedComponentTags(t *testing.T) {
 		c.SetResult(0, c.Argument(0))
 		return nil
 	}}}}
-	tmpl, err := gox.CompileSources(map[string]string{"page.gox": `
+	tmpl, err := gox.CompileSources(map[string]string{"page.gox": `package plugin
+
 func Page(b *gox.Builder, title string) {
  Content := Card
  label := func() {
@@ -241,8 +244,55 @@ func Card(b *gox.Builder, pageTitle string, body func()) {
 	if err != nil || out != `<section><article><h2>&lt;safe&gt;</h2><em>&lt;safe&gt;</em></article><article><h2>second</h2></article>&lt;safe&gt;</section>` {
 		t.Fatalf("%q: %v", out, err)
 	}
-	_, err = gox.CompileSources(map[string]string{"page.gox": "func Page(b *gox.Builder) {\n <Missing />\n}"})
+	_, err = gox.CompileSources(map[string]string{"page.gox": "package plugin\nfunc Page(b *gox.Builder) {\n <Missing />\n}"})
 	if err == nil || !strings.Contains(err.Error(), "unknown or untyped component Missing") {
 		t.Fatalf("unknown component: %v", err)
+	}
+}
+
+func TestExplicitImports(t *testing.T) {
+	tpl, err := gox.Compile("explicit.gox", `package plugin
+import "strings"
+func View(b *gox.Builder) {
+ <p>{strings.ToUpper("ready")}</p>
+}`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	p, err := tpl.Link()
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err := p.Render(context.Background(), nil, gox.RenderOptions{})
+	if err != nil || got != "<p>READY</p>" {
+		t.Fatalf("render %q: %v", got, err)
+	}
+}
+
+func TestPackageClause(t *testing.T) {
+	const legacy = "func Page(b *gox.Builder) { <p /> }"
+	const header = "---\ntitle: Page\n---\n"
+	options := gox.Options{ParseFrontmatter: func([]byte) (any, error) { return nil, nil }}
+	for _, check := range []func(string) error{
+		func(source string) error { _, err := options.Compile("page.gox", source); return err },
+		func(source string) error { return options.CheckSyntax("page.gox", source) },
+		func(source string) error { _, err := gox.FormatSource("page.gox", source); return err },
+	} {
+		if err := check(header + legacy); err == nil || !strings.Contains(err.Error(), "page.gox:4:1: expected 'package'") {
+			t.Fatalf("missing package diagnostic: %v", err)
+		}
+		if err := check(header + "// Page template\npackage cards\n" + legacy); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	sources := map[string]string{"main.go": "package cards\n", "page.gox": legacy}
+	options.AllowMissingPackage = true
+	if _, err := options.CompileSources(sources); err != nil {
+		t.Fatalf("legacy package inheritance: %v", err)
+	}
+	sources["page.gox"] = "package other\n" + legacy
+	if _, err := options.CompileSources(sources); err == nil || !strings.Contains(err.Error(), "package other") {
+		t.Fatalf("mismatched package diagnostic: %v", err)
 	}
 }

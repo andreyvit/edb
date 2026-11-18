@@ -94,7 +94,15 @@ func (s *representationSet) init() {
 		}
 		entries[kind] = e
 	}
-	recordRepresentations.register(shape, entries[:], s.ids[:])
+	if s.plan == nil {
+		recordRepresentations.register(shape, entries[:], s.ids[:])
+	} else {
+		nativeShape := *shape
+		nativeShape.NativePointerType = reflect.PointerTo(s.plan.typ)
+		recordRepresentations.register(shape, entries[:nativeRepresentation], s.ids[:nativeRepresentation])
+		recordRepresentations.register(&nativeShape, entries[nativeRepresentation:nativeRepresentation+1], s.ids[nativeRepresentation:nativeRepresentation+1])
+		recordRepresentations.register(shape, entries[nativeRepresentation+1:], s.ids[nativeRepresentation+1:])
+	}
 }
 
 func (s *representationSet) value(kind representationKind, p unsafe.Pointer, n uint32) Record {
@@ -218,7 +226,7 @@ func planMessagePack(p *nativePlan, raw []byte) Record {
 func (b *Binding) Record(ptr reflect.Value) Record    { return planRecord(b.root, ptr) }
 func (p *Projection) Record(ptr reflect.Value) Record { return planRecord(p.root, ptr) }
 func planRecord(p *nativePlan, ptr reflect.Value) Record {
-	if ptr.Kind() != reflect.Pointer || ptr.IsNil() || ptr.Type().Elem() != p.typ {
+	if ptr.Kind() != reflect.Pointer || ptr.Type().Elem() != p.typ {
 		panic(row2.ErrType)
 	}
 	return p.representations.value(nativeRepresentation, ptr.UnsafePointer(), 0)
@@ -324,7 +332,21 @@ func (r Record) NativeModel() *Model {
 }
 func (r Record) NativeType() *values.Type { return r.expanded().NativeType() }
 func (r Record) Native() any              { return r.expanded().Native() }
-func (r Record) Edit() *Editor            { return r.expanded().Edit() }
+
+// NativePointer returns the live pointer of a native-backed record, including
+// a typed nil pointer. Other representations return nil without decoding.
+func (r Record) NativePointer() any {
+	if r.value == (values.Value{}) {
+		return nil
+	}
+	e := r.representation()
+	if e.kind != nativeRepresentation || e.plan == nil {
+		return nil
+	}
+	return reflect.NewAt(e.plan.typ, r.value.P).Interface()
+}
+
+func (r Record) Edit() *Editor { return r.expanded().Edit() }
 func (r Record) WithModel(m *Model) Record {
 	if r.value != (values.Value{}) {
 		e := r.representation()

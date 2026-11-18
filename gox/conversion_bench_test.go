@@ -25,9 +25,10 @@ func TestValueRenderingMatchesJSONSemantics(t *testing.T) {
 	}
 }
 
-const conversionTemplate = `func Page(b *gox.Builder) {
+const conversionTemplate = `package plugin
+func Page(b *gox.Builder) {
  data := map[string]any{"name": "<Alice>", "rows": []any{map[string]any{"n": uint64(18446744073709551615), "tags": []string{"vip", "member"}}, nil, int8(-7)}}
- for i := 0; i < 16; i++ {
+ for i := 0; (i < 16); i++ {
   <div title={data}>{data}</div>
   <script>const data = {=data};</script>
  }

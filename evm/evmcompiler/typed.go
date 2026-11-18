@@ -18,28 +18,31 @@ import (
 )
 
 type typedCompiler struct {
-	ownsDeferStack map[*ssa.Function]bool
-	deferValues    map[ssa.Value]bool
-	deferBuiltins  map[*ssa.Defer]evm.FunctionRef
-	hostDynamic    []types.Type
-	dynamic        map[*values.Shape]uint32
-	files          *token.FileSet
-	filename       string
-	addedLines     map[string]int
-	errors         Diagnostics
-	env            *typeEnvironment
-	pkg            *ssa.Package
-	module         evm.Module
-	functions      map[*ssa.Function]uint32
-	globals        map[*ssa.Global]uint32
-	imports        map[importKey]uint32
-	words          map[uint64]uint32
-	strings        map[string]uint32
-	conversions    map[evm.Conversion]uint16
-	shapes         map[*values.Shape]uint16
-	refs           map[*ssa.Function]uint32
-	invokes        map[evm.Invoke]uint32
-	callSignatures map[*values.Shape]uint32
+	branchPositions   map[*ssa.If]token.Pos
+	dereferenceWrites map[token.Pos]bool
+	nativeInstances   map[*ssa.Function]nativeInstance
+	ownsDeferStack    map[*ssa.Function]bool
+	deferValues       map[ssa.Value]bool
+	deferBuiltins     map[*ssa.Defer]evm.FunctionRef
+	hostDynamic       []types.Type
+	dynamic           map[*values.Shape]uint32
+	files             *token.FileSet
+	filename          string
+	addedLines        map[string]int
+	errors            Diagnostics
+	env               *typeEnvironment
+	pkg               *ssa.Package
+	module            evm.Module
+	functions         map[*ssa.Function]uint32
+	globals           map[*ssa.Global]uint32
+	imports           map[importKey]uint32
+	words             map[uint64]uint32
+	strings           map[string]uint32
+	conversions       map[evm.Conversion]uint16
+	shapes            map[*values.Shape]uint16
+	refs              map[*ssa.Function]uint32
+	invokes           map[evm.Invoke]uint32
+	callSignatures    map[*values.Shape]uint32
 }
 
 func compileTyped(filename, source string, packages []evm.Package, options Options) (*evm.Module, error) {
@@ -52,7 +55,7 @@ func compileTypedFiles(sources map[string]string, packages []evm.Package, option
 		return nil, Diagnostics{{Message: "a source file is required"}}
 	}
 	filename := filenames[0]
-	c := &typedCompiler{addedLines: make(map[string]int), invokes: make(map[evm.Invoke]uint32), dynamic: make(map[*values.Shape]uint32), filename: filename, files: token.NewFileSet(), functions: make(map[*ssa.Function]uint32), globals: make(map[*ssa.Global]uint32), imports: make(map[importKey]uint32), words: make(map[uint64]uint32), strings: make(map[string]uint32), conversions: make(map[evm.Conversion]uint16), shapes: make(map[*values.Shape]uint16), refs: make(map[*ssa.Function]uint32), callSignatures: make(map[*values.Shape]uint32)}
+	c := &typedCompiler{dereferenceWrites: make(map[token.Pos]bool), addedLines: make(map[string]int), invokes: make(map[evm.Invoke]uint32), dynamic: make(map[*values.Shape]uint32), filename: filename, files: token.NewFileSet(), functions: make(map[*ssa.Function]uint32), globals: make(map[*ssa.Global]uint32), imports: make(map[importKey]uint32), words: make(map[uint64]uint32), strings: make(map[string]uint32), conversions: make(map[evm.Conversion]uint16), shapes: make(map[*values.Shape]uint16), refs: make(map[*ssa.Function]uint32), callSignatures: make(map[*values.Shape]uint32)}
 	c.module.NoOptimization = options.NoOptimization
 	c.module.StrictCallWindows = true
 	total := 0
@@ -108,6 +111,7 @@ func compileTypedFiles(sources map[string]string, packages []evm.Package, option
 		if version.Compare(file.GoVersion, "go1.23") > 0 {
 			c.fail(file.Pos(), "language version %s is not supported; use Go 1.23", file.GoVersion)
 		}
+		c.recordDereferenceWrites(file)
 		syntax = append(syntax, file)
 	}
 	if len(c.errors) > 0 {
@@ -162,7 +166,14 @@ func compileTypedFiles(sources map[string]string, packages []evm.Package, option
 	if err != nil {
 		return nil, c.errors
 	}
-	if c.env.recordFacade && len(c.env.recordFields) > 0 {
+	c.checkRecordDerivedTypes(info)
+	for _, source := range c.env.standard {
+		c.checkRecordDerivedTypes(source.info)
+	}
+	if len(c.errors) > 0 {
+		return nil, c.errors
+	}
+	if c.env.recordFacade && len(c.env.recordOwners) > 0 {
 		for _, file := range syntax {
 			rewriteRecordFields(file, info, c.env.recordFields)
 		}
@@ -174,6 +185,11 @@ func compileTypedFiles(sources map[string]string, packages []evm.Package, option
 		pkg, info, err = check()
 		if err != nil {
 			return nil, c.errors
+		}
+	}
+	for _, pkg := range c.env.standard {
+		for _, file := range pkg.files {
+			c.recordDereferenceWrites(file)
 		}
 	}
 	needsInit := false
@@ -200,7 +216,7 @@ func compileTypedFiles(sources map[string]string, packages []evm.Package, option
 			return nil, c.errors
 		}
 	}
-	prog := ssa.NewProgram(c.files, ssa.InstantiateGenerics|ssa.SanityCheckFunctions)
+	prog := ssa.NewProgram(c.files, ssa.InstantiateGenerics|ssa.SanityCheckFunctions|ssa.GlobalDebug)
 	var createPackage func(*types.Package)
 	created := make(map[*types.Package]bool)
 	createPackage = func(p *types.Package) {
@@ -211,7 +227,7 @@ func compileTypedFiles(sources map[string]string, packages []evm.Package, option
 		for _, child := range p.Imports() {
 			createPackage(child)
 		}
-		if std := c.env.standard[p.Path()]; std != nil {
+		if std := c.env.standard[p.Path()]; std != nil && !std.declarationsOnly {
 			prog.CreatePackage(p, std.files, std.info, true).Build()
 		} else {
 			prog.CreatePackage(p, nil, nil, true)
@@ -231,6 +247,7 @@ func compileTypedFiles(sources map[string]string, packages []evm.Package, option
 		allDecls.Decls = append(allDecls.Decls, file.Decls...)
 	}
 	functions := c.discoverFunctions(prog, allDecls, info, needsInit)
+	c.captureBranchPositions(functions)
 	c.markDeferValues(functions)
 	if needsInit {
 		c.module.Init = "init"
@@ -302,7 +319,9 @@ func compileTypedFiles(sources map[string]string, packages []evm.Package, option
 		return nil, c.errors
 	}
 	for _, pkg := range c.env.standard {
-		c.module.Sources[c.files.PositionFor(pkg.files[0].Pos(), false).Filename] = pkg.source
+		for i, file := range pkg.files {
+			c.module.Sources[c.files.PositionFor(file.Pos(), false).Filename] = pkg.sources[i].Text
+		}
 	}
 	return &c.module, nil
 }
@@ -333,4 +352,23 @@ func (c *typedCompiler) string(s string) uint32 {
 	c.strings[s] = i
 	c.module.Strings = append(c.module.Strings, s)
 	return i
+}
+
+// Track source writes separately from SSA-generated initialization stores.
+func (c *typedCompiler) recordDereferenceWrites(file *ast.File) {
+	ast.Inspect(file, func(n ast.Node) bool {
+		var targets []ast.Expr
+		switch n := n.(type) {
+		case *ast.AssignStmt:
+			targets = n.Lhs
+		case *ast.RangeStmt:
+			targets = []ast.Expr{n.Key, n.Value}
+		}
+		for _, target := range targets {
+			if deref, ok := ast.Unparen(target).(*ast.StarExpr); ok {
+				c.dereferenceWrites[deref.Star] = true
+			}
+		}
+		return true
+	})
 }

@@ -56,7 +56,7 @@ func (c *compiler) foldFragments(ids []int) []int {
 	var out []int
 	for i := 0; i < len(ids); i++ {
 		first := c.template.operations[ids[i]]
-		if first.kind != opTag {
+		if first.kind != opTag || (first.void && voidTags[first.name]) {
 			out = append(out, ids[i])
 			continue
 		}

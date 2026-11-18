@@ -23,21 +23,22 @@ type TypeTable struct {
 }
 
 const (
-	interfaceTypeMask    = uint64(1<<16 - 1)
-	interfaceDataMask    = uint64(1<<44 - 1)
-	interfaceString      = uint64(4) << 60
-	interfaceTypedString = uint64(1) << 60
-	interfaceSlice32     = uint64(3) << 60
-	interfaceSlice22     = uint64(5) << 60
-	interfaceByteSlice   = uint64(2) << 62
-	interfaceAnySlice    = uint64(3) << 62
+	interfaceTypeMask      = uint64(1<<16 - 1)
+	interfaceDataMask      = uint64(1<<44 - 1)
+	interfaceString        = uint64(4) << 60
+	interfaceTypedString   = uint64(1) << 60
+	interfaceNativePointer = uint64(2) << 60
+	interfaceSlice32       = uint64(3) << 60
+	interfaceSlice22       = uint64(5) << 60
+	interfaceByteSlice     = uint64(2) << 62
+	interfaceAnySlice      = uint64(3) << 62
 )
 
 func NewTypeTable(types []DynamicType) *TypeTable {
 	ts := &TypeTable{types: types, markers: make([]byte, len(types)), stringID: math.MaxUint64, sliceIDs: [2]uint64{math.MaxUint64, math.MaxUint64}}
 	for id := 1; id < len(types); id++ {
 		s := types[id].Shape
-		if s.Kind == TypedPairKind {
+		if s.Kind == TypedPairKind && (s.CellStruct == nil || !s.CellStruct.Untagged) {
 			if ts.pairIDs == nil {
 				ts.pairIDs = make(map[*Type]uint64)
 				ts.pairNils = make(map[uint64]Value)
@@ -58,7 +59,7 @@ func NewTypeTable(types []DynamicType) *TypeTable {
 			}
 			// Each prefix identifies one exact type. Prefer the unnamed slice;
 			// other defined types use an explicit ID or the boxed fallback.
-			if i >= 0 && (ts.sliceIDs[i] == math.MaxUint64 || s.DisplayName == "[]uint8" || s.DisplayName == "[]any" || s.DisplayName == "[]interface {}") {
+			if i >= 0 && (ts.sliceIDs[i] == math.MaxUint64 || s.DisplayName == "[]uint8" || s.DisplayName == "[]any") {
 				ts.sliceIDs[i] = uint64(id)
 			}
 		}
@@ -81,6 +82,8 @@ func (ts *TypeTable) Index(v Value) uint64 {
 	switch v.R >> 60 {
 	case 0:
 		return v.R
+	case interfaceNativePointer >> 60:
+		return v.R & (1<<60 - 1)
 	case interfaceString >> 60:
 		return ts.stringID
 	case interfaceTypedString >> 60, interfaceSlice32 >> 60, interfaceSlice22 >> 60:
@@ -107,7 +110,10 @@ func (ts *TypeTable) Inline(id uint64, v Value) (Value, bool) {
 	case Pointer:
 		return Value{R: id, P: v.P}, true
 	}
-	if s.Kind == TypedPairKind {
+	if s.Kind == PointerKind && s.Type.Repr() == Pair && v.R == NativeAddress && id < 1<<60 {
+		return Value{R: interfaceNativePointer | id, P: v.P}, true
+	}
+	if s.Kind == TypedPairKind && (s.CellStruct == nil || !s.CellStruct.Untagged) {
 		if v == (Value{}) {
 			return ts.pairNils[id], true
 		}
@@ -122,7 +128,7 @@ func (ts *TypeTable) Inline(id uint64, v Value) (Value, bool) {
 			return Value{R: interfaceTypedString | id<<44 | v.R, P: v.P}, true
 		}
 	}
-	if s.Kind == SliceKind {
+	if s.Kind == SliceKind && v.NativeSlice() == nil {
 		n, capacity := uint64(v.SliceLen()), uint64(v.SliceCap())
 		spare := capacity - n
 		if spare < 1<<30 {
@@ -181,6 +187,11 @@ func (ts *TypeTable) Unpack(v Value) (*Shape, Value, error) {
 		return s, SliceValue(v.P, n, n+spare), nil
 	}
 	switch v.R >> 60 {
+	case interfaceNativePointer >> 60:
+		if s.Kind != PointerKind || s.Type.Repr() != Pair {
+			return nil, Value{}, fmt.Errorf("invalid native pointer interface")
+		}
+		return s, Value{R: NativeAddress, P: v.P}, nil
 	case typedPairTag >> 60:
 		if s.Kind != TypedPairKind {
 			return nil, Value{}, fmt.Errorf("invalid typed-pair interface")

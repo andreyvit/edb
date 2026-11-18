@@ -118,13 +118,7 @@ func (c *RecordChunk[Key]) Entries() iter.Seq2[Key, kvo.Record] {
 		}
 	}
 }
-func (c *scanChunkState) record() kvo.Record {
-	r, _, err := c.raw.Tx().record(c.raw.Table(), c.raw.RawKey(), c.raw.RawRow())
-	if err != nil {
-		panic(err)
-	}
-	return r
-}
+func (c *scanChunkState) record() kvo.Record { return c.raw.Record() }
 func (c *RowChunk[Row, Key]) Rows() iter.Seq[*Row] {
 	return func(yield func(*Row) bool) {
 		for c.next() {

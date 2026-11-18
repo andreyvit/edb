@@ -174,6 +174,7 @@ const (
 	OpCallHostMethodUV
 	OpCallHostMethodSV
 	OpCallHostMethodPV
+	opNativePointerLoad // Private linked form for ordinary native pointer slots.
 )
 
 func ABC(op Opcode, a, b, c uint16) Instruction {

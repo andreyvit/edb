@@ -5,7 +5,6 @@ package evmbind_test
 import (
 	"bytes"
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
@@ -50,7 +49,7 @@ func (t *transaction) During(f func()) {
 func (t *transaction) Mark()      {}
 func (t *transaction) ResetMark() {}
 func (t *transaction) Observe(columns []string, row map[string]any) {
-	if !reflect.DeepEqual(columns, []string{"n", "items"}) || row["n"] != json.Number("9223372036854775815") || !reflect.DeepEqual(row["items"], []any{"a", true, nil}) || t.line == 0 {
+	if !reflect.DeepEqual(columns, []string{"n", "items"}) || row["n"] != uint64(9223372036854775815) || !reflect.DeepEqual(row["items"], []any{"a", true, nil}) || t.line == 0 {
 		panic("incorrect bound inputs")
 	}
 	columns[0] = "changed"
@@ -126,7 +125,7 @@ func Run(ctx h.Context) bool {
  o.Mark()
  o.Observe(cols,row)
  o.ResetMark()
- if cols[0]!="n" || row["n"]==nil {return false}
+ if cols[0]!="changed" || row["n"]!=nil {return false}
  a:=h.Row{Detail:h.Detail{Text:"hello"},Count:h.Start,Active:true}
  if a.Bump(3)!=5{return false}
  ctx2,b,snapshot:=h.Roundtrip(ctx,&a,&a)
@@ -218,7 +217,7 @@ func Deep(ctx h.Context) {recurse(ctx)}
 			}
 			func() {
 				defer func() {
-					if p := recover(); p == nil || !strings.Contains(p.(string), "after its external call") {
+					if p := recover(); p != evm.ErrCallbackInactive {
 						t.Fatal(p)
 					}
 				}()

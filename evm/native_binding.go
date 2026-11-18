@@ -7,6 +7,12 @@ import (
 	"github.com/andreyvit/edb/values"
 )
 
+// AnySliceType is the shared VM slice identity for native packages exchanging []any.
+var AnySliceType = values.NewType("[]any", values.Pair)
+
+// ByteSliceType is the shared VM slice identity for native packages exchanging []byte.
+var ByteSliceType = values.NewType("[]uint8", values.Pair)
+
 // PointerInterface packs a trusted native pointer for an interface argument to Run.
 // The type must be registered by the host and linked into this particular program.
 func (p *Program) PointerInterface(t *values.Type, ptr unsafe.Pointer) (values.Value, error) {
@@ -71,4 +77,22 @@ func (c *Call) ChargeAllocation(bytes uint64) error {
 		c.budget.err = err
 	}
 	return err
+}
+
+// AssertValue performs a Go type assertion on a program-local interface value.
+// Concrete targets return their payload; interface targets retain the interface.
+// It neither converts nor copies the underlying value.
+func (p *Program) AssertValue(v values.Value, target *values.Type) (values.Value, bool, error) {
+	if target == nil {
+		return values.Value{}, false, fmt.Errorf("nil assertion type")
+	}
+	s := p.Shape(target)
+	if s == nil {
+		return values.Value{}, false, fmt.Errorf("unlinked assertion type %s", target.Name())
+	}
+	result, ok, err := p.assert(v, s, uint64(p.typeIDs[target]))
+	if !ok {
+		result = values.Value{}
+	}
+	return result, ok, err
 }

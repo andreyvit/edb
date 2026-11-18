@@ -216,3 +216,110 @@ func Check(v any) bool {
 		t.Fatalf("retained JSON values: %v %v", out, err)
 	}
 }
+
+func TestJSONValueWithSize(t *testing.T) {
+	seen := 0
+	bridge := evm.Package{Path: "bridge", Functions: []evm.ExternalFunction{{Name: "Check", Signature: evm.Signature{Params: []*values.Type{values.AnyType}}, Call: func(c *evm.Call) error {
+		v := c.Argument(0)
+		raw, err := c.EncodeJSON(v, 1<<20)
+		if err != nil {
+			return err
+		}
+		out, size, err := c.JSONValueWithSize(v, len(raw))
+		if err != nil {
+			return err
+		}
+		if size != len(raw) {
+			return fmt.Errorf("materialized size %d, encoded size %d", size, len(raw))
+		}
+		expected, err := c.JSONValue(v, len(raw))
+		if err != nil {
+			return err
+		}
+		if !reflect.DeepEqual(out, expected) {
+			return fmt.Errorf("materialization changed: %v != %v", out, expected)
+		}
+		if _, _, err := c.JSONValueWithSize(v, len(raw)-1); err == nil {
+			return errors.New("undersized output limit accepted")
+		}
+		seen++
+		return nil
+	}}}}
+	module, err := evmcompiler.Compile("sizes.go", `import "bridge"
+ func Run(){
+ bridge.Check(nil)
+ bridge.Check("\n\t\"<>&")
+ bridge.Check(map[string]any{"rows":[]any{int64(-7),uint64(1<<63)+1,true,nil},"nested":map[string]any{"text":"value"}})
+ }`, bridge)
+	if err != nil {
+		t.Fatal(err)
+	}
+	program, err := evm.Link(module, bridge)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := evm.New(program).Run(context.Background(), "Run", nil, nil); err != nil {
+		t.Fatal(err)
+	}
+	if seen != 3 {
+		t.Fatalf("converted %d values", seen)
+	}
+}
+
+func TestGuestValueNativeJSONBoundary(t *testing.T) {
+	mod, err := evmcompiler.Compile("output.go", `type Label string
+ type Local struct{ Name string }
+ func LabelOnly()any{return Label("gold")}
+ func Good()any{return map[string]any{"name":Label("gold"),"count":uint64(18446744073709551615)}}
+ func Bad()any{return &Local{Name:"unsupported"}}
+ func Cycle()any{m:=map[string]any{};m["self"]=m;return m}`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	p, err := evm.Link(mod)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{"Good", "Bad", "Cycle", "LabelOnly"} {
+		var results [1]values.Value
+		if err := evm.New(p).Run(context.Background(), name, nil, results[:]); err != nil {
+			t.Fatal(err)
+		}
+		guest := &evm.GuestValue{Program: p, Value: results[0]}
+		raw, err := json.Marshal(map[string]any{"nested": guest})
+		if name == "LabelOnly" {
+			if err != nil || string(raw) != `{"nested":"gold"}` || fmt.Sprint(guest) != "gold" {
+				t.Fatalf("label: %s %v %s", raw, err, guest)
+			}
+			continue
+		}
+		if name == "Good" {
+			if got := fmt.Sprint(guest); got != "map[count:18446744073709551615 name:gold]" {
+				t.Fatalf("formatted: %s", got)
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			var actual map[string]json.RawMessage
+			if err := json.Unmarshal(raw, &actual); err != nil {
+				t.Fatal(err)
+			}
+			var fields map[string]json.RawMessage
+			if err := json.Unmarshal(actual["nested"], &fields); err != nil {
+				t.Fatal(err)
+			}
+			if string(fields["name"]) != `"gold"` || string(fields["count"]) != "18446744073709551615" {
+				t.Fatalf("unexpected output: %s", raw)
+			}
+		} else if !strings.Contains(fmt.Sprint(guest), "<EVM value:") {
+			t.Fatalf("unsupported formatting: %s", guest)
+		} else if err == nil {
+			t.Fatalf("%s serialized unsupported value: %s", name, raw)
+		}
+	}
+	var absent *evm.GuestValue
+	raw, err := json.Marshal(absent)
+	if err != nil || string(raw) != "null" {
+		t.Fatalf("nil: %s %v", raw, err)
+	}
+}

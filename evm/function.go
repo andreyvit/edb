@@ -7,7 +7,8 @@ import (
 )
 
 // FunctionRef selects a linked code or host function. Function values store its
-// module-local index plus one in R, with zero reserved for nil.
+// module-local index plus one in R, with zero reserved for nil. Runtime native
+// closures use a separate tagged value and retain their owning program.
 type FunctionRef struct {
 	Native bool
 	Index  uint32

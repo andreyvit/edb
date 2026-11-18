@@ -38,6 +38,52 @@ Each benchmark first checks byte-for-byte output parity. `TestApplicationTemplat
 also compares hostile text and unsafe URL schemes, absent icons, boolean
 attributes and alternate layouts against `html/template`.
 
+## Compact values: 2026-11-16
+
+Apple M5 Max, darwin/arm64, Go 1.27.3, GOMAXPROCS=18. Five 300 ms samples
+per case, alternating before/after executables. Before: `bf28885`; after:
+`a463b83`. Both executables include the same new focused benchmark. Compilation,
+linking, warmup, and output checks are outside the timer. The final measurements
+ran after the broad test workloads finished.
+
+| Workload | Before | After | Before bytes / allocations | After bytes / allocations |
+| --- | ---: | ---: | ---: | ---: |
+| Content/Optional, 96 component calls | 66.3 µs | 38.4 µs | 39,086 / 1,201 | 10,636 / 337 |
+| Dynamic value rendering | 83.6 µs | 84.5 µs | 86,252 / 2,054 | 86,244 / 2,054 |
+
+The focused workload mixes plain/trusted Content constructors, contextual
+rendering, and present/missing Optional[string] inputs. Compact values, direct
+constructors, and register-backed nonescaping locals reduce its render time by
+42%, allocations by 72%, and allocated bytes by 73%. Dynamic conversion is
+unchanged within run variation.
+
+The original application corpus has little exposure to Content/Optional. Its
+GoX allocation counts are unchanged and timings differ by at most 3% from the
+before executable. GoX still beats html/template in all six cases:
+
+| Scene | GoX after | Go template | GoX speedup | GoX / template allocations |
+| --- | ---: | ---: | ---: | ---: |
+| Workshop, 12 | 111.0 µs | 130.0 µs | 1.17× | 530 / 2,230 |
+| Workshop, 48 | 431.4 µs | 529.8 µs | 1.23× | 2,143 / 8,766 |
+| Journal, 12 | 62.7 µs | 69.5 µs | 1.11× | 248 / 1,071 |
+| Journal, 48 | 231.0 µs | 263.4 µs | 1.14× | 947 / 4,145 |
+| Comparison, small | 52.0 µs | 70.6 µs | 1.36× | 124 / 1,136 |
+| Comparison, large | 159.7 µs | 207.0 µs | 1.30× | 228 / 3,244 |
+
+These are execution measurements for this corpus, not a guarantee for every
+application template. Native helper cost, formatting, and dynamic conversion
+still matter. Unsupported optional payloads retain their documented fallback
+layout; the focused benchmark measures the compact string specialization.
+
+Raw samples: [before](benchmarks/2026-11-16-before.txt),
+[after](benchmarks/2026-11-16-after.txt).
+
+```sh
+go test ./gox -run '^TestApplicationTemplates$' \
+  -bench 'Benchmark(Application|ContentOptional|ValueRendering)$' \
+  -benchmem -benchtime=300ms -count=5
+```
+
 ## Results: 2026-11-06
 
 Apple M5 Max, darwin/arm64, Go 1.27.3, GOMAXPROCS=18. Medians of eight samples per

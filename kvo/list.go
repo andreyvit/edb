@@ -59,6 +59,9 @@ func (r Record) ListValue(key uint64) ListValue {
 func (l ListValue) native() reflect.Value { return reflect.NewAt(l.plan.typ, l.data.P).Elem() }
 
 func (l ListValue) Missing() bool {
+	if l.plan != nil && l.plan.typ.Kind() == reflect.Array {
+		return false
+	}
 	if l.data.P == nil {
 		return true
 	}

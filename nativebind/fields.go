@@ -76,13 +76,26 @@ type Struct struct {
 }
 
 func BindFields(t reflect.Type, generated *GeneratedFields, mode Mode) *Struct {
+	return BindSelectedFields(t, nil, generated, mode)
+}
+
+// BindSelectedFields binds a subset without changing native field offsets.
+// A nil selection includes every exported field; an empty slice exposes none.
+func BindSelectedFields(t reflect.Type, names []string, generated *GeneratedFields, mode Mode) *Struct {
 	if t == nil || t.Kind() != reflect.Struct {
 		panic("nativebind: expected struct type")
+	}
+	wanted := map[string]bool{}
+	for _, name := range names {
+		if wanted[name] {
+			panic("nativebind: duplicate selected field")
+		}
+		wanted[name] = true
 	}
 	b := &Struct{Type: t, byName: map[string]int{}}
 	for i := 0; i < t.NumField(); i++ {
 		sf := t.Field(i)
-		if !sf.IsExported() {
+		if !sf.IsExported() || names != nil && !wanted[sf.Name] {
 			continue
 		}
 		typ, offset := sf.Type, sf.Offset
@@ -101,6 +114,9 @@ func BindFields(t reflect.Type, generated *GeneratedFields, mode Mode) *Struct {
 				Store(typ, unsafe.Add(p, offset), v)
 			},
 		})
+	}
+	if names != nil && len(b.Fields) != len(names) {
+		panic("nativebind: unknown selected field")
 	}
 	compatible := generated != nil && generated.Type == t && generated.New != nil && len(generated.Fields) == len(b.Fields)
 	if compatible {

@@ -204,6 +204,13 @@ keys-first updates](_docs/SCANS.md) for examples and ownership rules.
 
 `Lookup` returns the primary key and the first matching row in storage order, even for a nonunique index. Use `Exact(...).Entries()` for every match. `LookupKey` returns `(key, found)` without reading the row. Keys can be strings, named scalar types, or structs containing composite keys; each handle validates its declared types at construction.
 
+Dynamic consumers can use `Table.ScanIndexDef`, `TryLookupIndexDef`, and
+`LookupKeyIndexDef` with an `IndexDef`. These retain the declared primary-key
+type and use the native scan and lookup implementation. Lookups take a
+`reflect.Value` of the declared index-key type, available through
+`IndexDef.KeyType()`. Scans take the same `ScanOptions` as `Tx.IndexScan`;
+typed callers normally use the generic index methods instead.
+
 ## KVO
 
 KVO separates **the model**, **the stored format**, and **how you access a value**. You can read a few fields directly from a stored row, decode once for repeated access, or wrap an existing Go struct. The application-facing property API stays the same.
@@ -469,6 +476,8 @@ EVM supports sequential Go, including functions, closures, interfaces, collectio
 
 ## GoX
 
+See the [complete GoX showcase](gox/README.md#one-example-to-show-a-friend) for XML-style components, typed slots, implicit inputs and contextual escaping. Templates can be compiled and replaced inside the running host without rebuilding its binary.
+
 GoX adds HTML to Go functions and compiles them through EVM. Templates use the same model types and host packages as scripts. Ordinary Go expressions and control flow do the work; markup determines where values render and how they are escaped.
 
 Here is [card.gox](examples/loyalty/testdata/card.gox):
@@ -516,7 +525,7 @@ if err != nil {
 
 The result contains `<h2>Alice &amp; Bob</h2>` and `1000 points available`. GoX performs contextual escaping for HTML, attributes, URLs, JavaScript, and CSS using Go's `html/template` escaping rules. Template authors and host packages are trusted; data is escaped unless explicitly marked as trusted content. `Strict: true` turns nil-field rendering failures into errors. Renders support execution and output budgets, and a linked GoX program supports concurrent renders.
 
-See the [GoX guide](gox/README.md) for components, slots, helper functions, CSS/text output, and diagnostics.
+Start with the [runnable GoX quickstart](gox/README.md#run-your-first-template), then explore [components and slots](gox/README.md#components-slots-and-helpers), [implicit arguments](gox/README.md#implicit-arguments), and [formatting and preprocessing](gox/README.md#source-tooling). The guide also covers escaping, CSS/text output, host integration, and diagnostics.
 
 ## Storage and migrations
 

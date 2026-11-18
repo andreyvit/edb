@@ -162,7 +162,7 @@ func hostTypes(packages []Package) map[*values.Type]values.Repr {
 		for _, d := range pkg.Types {
 			if s := d.Shape; s != nil && s.Type != nil {
 				switch s.Kind {
-				case values.StringKind:
+				case values.StringKind, values.TypedPairKind:
 					kinds[s.Type] = values.Pair
 				case values.PointerKind:
 					kinds[s.Type] = values.Pointer
@@ -262,11 +262,17 @@ func ValidateDirectBindings(packages []Package) error {
 	}
 	for _, pkg := range packages {
 		for _, fn := range pkg.Functions {
+			if fn.Instantiate != nil && (!pkg.HasSource() || fn.Call != nil || fn.Direct.Op != 0 || fn.Direct.Call != nil || fn.Variadic || len(fn.Signature.Params)+len(fn.Signature.Results)+len(fn.ParamNames)+len(fn.DynamicTypes) != 0 || fn.Ownership != nil || fn.On != nil) {
+				return fmt.Errorf("%s.%s: generic binding requires source and only an Instantiate factory", pkg.Path, fn.Name)
+			}
 			if !check(fn.Direct, fn.Signature, false, fn.Variadic) {
 				return fmt.Errorf("%s.%s: invalid direct binding %s for signature", pkg.Path, fn.Name, fn.Direct.Op)
 			}
 		}
 		for _, m := range pkg.Methods {
+			if m.Instantiate != nil && (!pkg.HasSource() || m.Call != nil || m.Direct.Op != 0 || m.Direct.Call != nil || m.Variadic || len(m.Signature.Params)+len(m.Signature.Results)+len(m.DynamicTypes) != 0 || m.Ownership != nil) {
+				return fmt.Errorf("%s.%s: generic binding requires source and only an Instantiate factory", pkg.Path, m.Name)
+			}
 			if m.Direct.Op == 0 && m.Direct.Call == nil && !m.Direct.Window {
 				continue
 			}
@@ -296,21 +302,27 @@ func directWindowCall(c *Call) error {
 	return err
 }
 
-func (c *Call) directResult(x, y values.Value) (values.Value, error) {
+func (c *Call) directResult(x, y values.Value) (v values.Value, err error) {
+	leaveNativeCall := c.enterNativeCall()
+	defer leaveNativeCall()
+	defer recoverGuestErrorPanic(c, &err)
+
 	g := c.native
-	v, err := g.Direct.Call(c, x, y)
+	v, err = g.Direct.Call(c, x, y)
 	if err == nil && g.record != nil && !g.record.Mutable {
 		_, err = readRecordCell(v, g.record.Model)
 	}
 	if err == nil && g.record != nil && g.record.Mutable {
-		scope := c.budget.recordScope()
-		if scope == nil || scope.closed {
-			return values.Value{}, fmt.Errorf("KVO access outside record scope")
-		}
 		if v.P != nil {
-			r := scope.lookup(v)
-			if r == nil || r.model != g.record.Model || (r.edit != nil || r.parent != nil) != g.record.Mutable {
-				return values.Value{}, fmt.Errorf("invalid or expired %s record", g.record.Name)
+			if native, ok := nativeMutableRecord(recordCell(v)); ok {
+				if native.Model() != g.record.Model {
+					return values.Value{}, fmt.Errorf("invalid %s record", g.record.Name)
+				}
+				return v, nil
+			}
+			r := mutableRecord(v)
+			if r == nil || r.model != g.record.Model || (r.state != nil || r.parent != nil) != g.record.Mutable {
+				return values.Value{}, fmt.Errorf("invalid %s record", g.record.Name)
 			}
 		}
 	}

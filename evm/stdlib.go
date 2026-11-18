@@ -112,11 +112,21 @@ func (c *Call) reserve(n uint64) error {
 	return charge(n, &c.budget.allocated, c.budget.limits)
 }
 func (c *Call) sliceResult(i int, data []values.Value) error {
-	p, err := allocCells(uint64(len(data)), &c.budget.allocated, c.budget.limits)
+	shape := c.program.Shape(c.native.Signature.Results[i])
+	storage := collectionStorageFor(shape, false)
+	p, err := storage.allocate(uint64(len(data)), shape.Elem.Cells, &c.budget.allocated, c.budget.limits)
 	if err != nil {
 		return err
 	}
-	copy(values.CellSlice(p, uint64(len(data))), data)
+	for j, v := range data {
+		if storage.native != nil {
+			if err := storeNative(c, shape.Elem, storage.at(p, uint64(j), shape.Elem.Cells), v, &c.budget.allocated, c.budget.limits); err != nil {
+				return err
+			}
+		} else {
+			shape.Elem.Store(storage.at(p, uint64(j), shape.Elem.Cells), v)
+		}
+	}
 	c.result(i, values.SliceValue(p, uint32(len(data)), uint32(len(data))))
 	return nil
 }

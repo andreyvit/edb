@@ -17,9 +17,11 @@ type PanicError struct {
 	Type        *values.Type
 	Value       values.Value
 	description string
+	native      error
 }
 
 func (e *PanicError) Error() string { return "panic: " + e.description }
+func (e *PanicError) Unwrap() error { return e.native }
 
 type panicContext struct {
 	value              values.Value
@@ -98,6 +100,9 @@ func (p *Program) linkPanicTypes() error {
 	return nil
 }
 func isLanguageError(err error) bool {
+	if _, ok := err.(*nativePanic); ok {
+		return true
+	}
 	if _, ok := err.(*standardPanic); ok {
 		return true
 	}
@@ -147,6 +152,17 @@ func (vm *VM) beginPanic(cur *frame, origin frame, value values.Value, cause err
 		}
 		cause = nil
 	}
+	if p, ok := cause.(*nativePanic); ok {
+		if p.guest != nil {
+			value, err = vm.program.packInterface(uint64(vm.program.typeIDs[p.guest.Type]), p.guest.Value, &budget.allocated, budget.limits)
+		} else {
+			value, err = vm.call.AnyValue(p.value)
+		}
+		if err != nil {
+			return vm.trap(origin, err)
+		}
+		cause = nil
+	}
 	if cause != nil {
 		value, err = vm.errorValue(cause.Error(), false, budget)
 	} else if value == (values.Value{}) {
@@ -164,7 +180,11 @@ func (vm *VM) beginPanic(cur *frame, origin frame, value values.Value, cause err
 		if vm.program.typeShapes.Index(value) == vm.program.panicNil {
 			text = (*values.Value)(value.P).AsString()
 		}
+		var native error
 		switch shape.Kind {
+		case values.NativeValueKind:
+			text = fmt.Sprint(payload.AsNativeValue())
+			native, _ = payload.AsNativeValue().(error)
 		case values.StringKind:
 			text = payload.AsString()
 		case values.IntKind:
@@ -174,7 +194,7 @@ func (vm *VM) beginPanic(cur *frame, origin frame, value values.Value, cause err
 		case values.BoolKind:
 			text = fmt.Sprint(payload.R != 0)
 		}
-		cause = &PanicError{Type: shape.Type, Value: payload, description: text}
+		cause = &PanicError{Type: shape.Type, Value: payload, description: text, native: native}
 	}
 	if err := charge(2*uint64(unsafe.Sizeof(panicContext{}))+uint64(unsafe.Sizeof(PanicError{}))+64, &budget.allocated, budget.limits); err != nil {
 		return vm.trap(origin, err)

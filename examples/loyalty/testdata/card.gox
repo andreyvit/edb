@@ -1,3 +1,5 @@
+package main
+
 func CustomerCard(b *gox.Builder, customer *m.Customer) {
     <section class="loyalty-card">
         <h2>{customer.first_name}</h2>

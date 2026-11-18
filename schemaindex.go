@@ -137,6 +137,9 @@ func (idx *IndexDef) keyTupleToString(indexKeyTup tuple) string {
 	return strings.Join(idx.keyEnc.tupleToStrings(indexKeyTup), "|")
 }
 
+// KeyType is the declared native index-key type.
+func (idx *IndexDef) KeyType() reflect.Type { return idx.keyType() }
+
 func (idx *IndexDef) keyType() reflect.Type {
 	return idx.keyEnc.typ
 }

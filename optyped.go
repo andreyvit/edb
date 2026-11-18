@@ -92,21 +92,31 @@ func (t Table[Key]) TryPutChecked(txh Txish, key Key, r kvo.Record, expected Val
 }
 
 func (t Table[Key]) Save(txh Txish, edit *RecordEdit) bool {
+	return t.SaveWith(txh, edit, nil)
+}
+
+// SaveWith prepares pending editor changes after native save validation.
+func (t Table[Key]) SaveWith(txh Txish, edit *RecordEdit, prepare func(*kvo.Editor) error) bool {
 	var old ValueMeta
 	if edit != nil {
 		old = edit.meta
 	}
-	next, err := t.TrySave(txh, edit)
+	next, err := t.TrySaveWith(txh, edit, prepare)
 	if err != nil {
 		panic(err)
 	}
 	return next.IsModified(old)
 }
 func (t Table[Key]) TrySave(txh Txish, edit *RecordEdit) (ValueMeta, error) {
+	return t.TrySaveWith(txh, edit, nil)
+}
+
+// TrySaveWith prepares pending editor changes after native save validation.
+func (t Table[Key]) TrySaveWith(txh Txish, edit *RecordEdit, prepare func(*kvo.Editor) error) (ValueMeta, error) {
 	if edit == nil || edit.table != t.tableDef {
 		return ValueMeta{}, fmt.Errorf("%s: edit belongs to another table", t.tableDef.name)
 	}
-	return txh.DBTx().TrySaveRecord(edit)
+	return txh.DBTx().TrySaveRecordWith(edit, prepare)
 }
 
 // Get returns an owned native row, or nil when the key is absent.
@@ -195,10 +205,7 @@ func (i recordIndex[IndexKey, Key]) TryLookup(txh Txish, key IndexKey) (Key, kvo
 		return zero, kvo.Record{}, ValueMeta{}, nil
 	}
 	pk := decodeTypedKey[Key](i.index.table, raw)
-	r, meta, err := tx.tryGetRecordByKeyRaw(i.index.table, raw)
-	if err == nil && r.Missing() && tx.db.strict {
-		err = fmt.Errorf("data error in %s: index entry points to missing record %x", i.index.FullName(), raw)
-	}
+	r, meta, err := tx.tryIndexedRecord(i.index, raw)
 	return pk, r, meta, err
 }
 

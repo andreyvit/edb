@@ -217,7 +217,7 @@ The full shape is convenient because the compiler already built it. A specialize
 
 ### 2.5 Dynamic type and presence each have their place
 
-`any(int(1))` needs a runtime type because its consumer can ask what it contains. Scalars retain all 64 payload bits in R and put a real pointer into the linked program's type-marker array in P. Strings and common slice headers use high-bit tags in R while P retains their backing storage. Pointer payloads keep a concrete type ID in R and the original pointer in P. Headers that do not fit remain boxed. All forms decode through the same API:
+`any(int(1))` needs a runtime type because its consumer can ask what it contains. Scalars retain all 64 payload bits in R and put a real pointer into the linked program's type-marker array in P. Strings and common slice headers use high-bit tags in R while P retains their backing storage. Pointer payloads keep a concrete type ID in R and the original pointer in P; native Go pointers add a tag to the ID. Headers that do not fit remain boxed. All forms decode through the same API:
 
 ```go
 shape, payload, err := program.UnpackInterface(value)
@@ -1396,28 +1396,29 @@ func Edit() int {
 
 <!-- bytecode -->
 ```text
-fun1 Edit   R=6 P=5
+fun1 Edit   R=6 P=6
      ; Edit.go:3  func Edit() int {
-  0  clear.p       p2
-  1  const         r1 wrd1  ; word 0x3
-  2  const         r4 wrd2  ; word 0x4
+  0  const         r1 wrd1  ; word 0x3
+  1  const         r4 wrd2  ; word 0x4
      ; Edit.go:4      p := new(Pair)
-  3  alloc         p0 shp0  ; plugin.Pair
+  2  alloc         p0 shp0  ; plugin.Pair
      ; Edit.go:5      *p = Pair{B: 3}
-  4  extended      ext0  ; FieldAddr plugin.Pair.B (int)  [p0] -> [p1]
-  5  store         p0 p2 shp0  ; plugin.Pair
-  6  store         p1 r1 shp1  ; int
+  3  alloc         p1 shp0  ; plugin.Pair
+  4  extended      ext0  ; FieldAddr plugin.Pair.B (int)  [p1] -> [p2]
+  5  store         p2 r1 shp1  ; int
+  6  load          p3 p1 shp0  ; plugin.Pair
+  7  store         p0 p3 shp0  ; plugin.Pair
      ; Edit.go:6      q := &p.B
-  7  extended      ext1  ; FieldAddr plugin.Pair.B (int)  [p0] -> [p3]
+  8  extended      ext1  ; FieldAddr plugin.Pair.B (int)  [p0] -> [p4]
      ; Edit.go:7      *q *= 4
-  8  load          r2 p3 shp1  ; int
-  9  mul.i64       r3 r2 r4
- 10  store         p3 r3 shp1  ; int
+  9  load          r2 p4 shp1  ; int
+ 10  mul.i64       r3 r2 r4
+ 11  store         p4 r3 shp1  ; int
      ; Edit.go:8      return p.B
- 11  extended      ext2  ; FieldAddr plugin.Pair.B (int)  [p0] -> [p4]
- 12  load          r5 p4 shp1  ; int
- 13  move.r        r0 r5
- 14  ret
+ 12  extended      ext2  ; FieldAddr plugin.Pair.B (int)  [p0] -> [p5]
+ 13  load          r5 p5 shp1  ; int
+ 14  move.r        r0 r5
+ 15  ret
 ```
 <!-- /bytecode -->
 
@@ -1466,49 +1467,52 @@ func Copies() int {
 
 <!-- bytecode -->
 ```text
-fun1 Copies   R=20 P=17
+fun1 Copies   R=22 P=19
      ; Copies.go:6  func Copies() int {
-  0  const         r1 wrd1  ; word 0x0
-  1  const         r2 wrd2  ; word 0x2
-  2  const         r6 wrd3  ; word 0x1
+  0  const         r1 wrd1  ; word 0x1
+  1  const         r2 wrd2  ; word 0x0
+  2  const         r3 wrd3  ; word 0x2
   3  const         r7 wrd4  ; word 0x9
-  4  const         r11 wrd5  ; word 0x7
-  5  const         r14 wrd6  ; word 0xa
+  4  const         r13 wrd5  ; word 0x7
+  5  const         r16 wrd6  ; word 0xa
      ; Copies.go:7      a := Bag{N: 1, Items: []int{2}}
   6  alloc         p0 shp0  ; plugin.Bag
-  7  extended      ext0  ; FieldAddr plugin.Bag.N (int)  [p0] -> [p1]
-  8  extended      ext1  ; FieldAddr plugin.Bag.Items ([]int)  [p0] -> [p2]
-  9  alloc         p3 shp1  ; [1]int
+  7  alloc         p1 shp0  ; plugin.Bag
+  8  extended      ext0  ; FieldAddr plugin.Bag.N (int)  [p1] -> [p2]
+  9  store         p2 r1 shp1  ; int
+ 10  extended      ext1  ; FieldAddr plugin.Bag.Items ([]int)  [p1] -> [p3]
+ 11  alloc         p4 shp2  ; [1]int
      ; Copies.go:6  func Copies() int {
- 10  extended      ext2  ; IndexAddr [1]int  [p3,r1] -> [p4]
+ 12  extended      ext2  ; IndexAddr [1]int  [p4,r2] -> [p5]
      ; Copies.go:7      a := Bag{N: 1, Items: []int{2}}
- 11  store         p4 r2 shp2  ; int
- 12  const         r17 wrd1  ; word 0x0
- 13  const         r18 wrd1  ; word 0x0
- 14  const         r19 wrd1  ; word 0x0
- 15  extended      ext3  ; Slice [1]int  [p3,r17,r18,r19] -> [v5] flags=3
- 16  store         p1 r6 shp2  ; int
- 17  store         p2 v5 shp3  ; []int
+ 13  store         p5 r3 shp1  ; int
+ 14  const         r19 wrd2  ; word 0x0
+ 15  const         r20 wrd2  ; word 0x0
+ 16  const         r21 wrd2  ; word 0x0
+ 17  extended      ext3  ; Slice [1]int  [p4,r19,r20,r21] -> [v6] flags=3
+ 18  store         p3 v6 shp3  ; []int
+ 19  load          p7 p1 shp0  ; plugin.Bag
+ 20  store         p0 p7 shp0  ; plugin.Bag
      ; Copies.go:8      b := a
- 18  alloc         p6 shp0  ; plugin.Bag
- 19  load          p7 p0 shp0  ; plugin.Bag
- 20  store         p6 p7 shp0  ; plugin.Bag
+ 21  alloc         p8 shp0  ; plugin.Bag
+ 22  load          p9 p0 shp0  ; plugin.Bag
+ 23  store         p8 p9 shp0  ; plugin.Bag
      ; Copies.go:9      b.N = 9
- 21  extended      ext4  ; FieldAddr plugin.Bag.N (int)  [p6] -> [p8]
- 22  store         p8 r7 shp2  ; int
+ 24  extended      ext4  ; FieldAddr plugin.Bag.N (int)  [p8] -> [p10]
+ 25  store         p10 r7 shp1  ; int
      ; Copies.go:10      b.Items[0] = 7
- 23  extended      ext5  ; FieldAddr plugin.Bag.Items ([]int)  [p6] -> [p9]
- 24  load          v10 p9 shp3  ; []int
- 25  store.index.r v10 r1 r11
+ 26  extended      ext5  ; FieldAddr plugin.Bag.Items ([]int)  [p8] -> [p11]
+ 27  load          v12 p11 shp3  ; []int
+ 28  store.index.r v12 r2 r13
      ; Copies.go:11      return 10*a.N + a.Items[0]
- 26  extended      ext6  ; FieldAddr plugin.Bag.N (int)  [p0] -> [p12]
- 27  load          r12 p12 shp2  ; int
- 28  mul.i64       r13 r14 r12
- 29  extended      ext7  ; FieldAddr plugin.Bag.Items ([]int)  [p0] -> [p13]
- 30  load          v15 p13 shp3  ; []int
- 31  load.index.r  r16 v15 r1
- 32  add.i64       r0 r13 r16
- 33  ret
+ 29  extended      ext6  ; FieldAddr plugin.Bag.N (int)  [p0] -> [p14]
+ 30  load          r14 p14 shp1  ; int
+ 31  mul.i64       r15 r16 r14
+ 32  extended      ext7  ; FieldAddr plugin.Bag.Items ([]int)  [p0] -> [p15]
+ 33  load          v17 p15 shp3  ; []int
+ 34  load.index.r  r18 v17 r2
+ 35  add.i64       r0 r15 r18
+ 36  ret
 ```
 <!-- /bytecode -->
 
@@ -1578,54 +1582,59 @@ func Tail() int {
 
 <!-- bytecode -->
 ```text
-fun1 Tail   R=24 P=14
+fun1 Tail   R=25 P=15
      ; Tail.go:1  func Tail() int {
   0  const         r1 wrd1  ; word 0x0
   1  const         r2 wrd2  ; word 0x1
   2  const         r3 wrd3  ; word 0x2
   3  const         r4 wrd4  ; word 0x3
-  4  const         r6 wrd5  ; word 0x9
-  5  const         r15 wrd6  ; word 0xa
+  4  const         r7 wrd5  ; word 0x9
+  5  const         r16 wrd6  ; word 0xa
      ; Tail.go:2      a := [...]int{1, 2, 3}
-  6  extended      ext0  ; PackedArray [3]int  [] -> [p0]
+  6  alloc         p0 shp0  ; [3]int
+  7  alloc         p1 shp0  ; [3]int
      ; Tail.go:1  func Tail() int {
-  7  extended      ext1  ; IndexAddr [3]int  [p0,r1] -> [p1] packed
-  8  extended      ext2  ; IndexAddr [3]int  [p0,r2] -> [p2] packed
-  9  extended      ext3  ; IndexAddr [3]int  [p0,r3] -> [p3] packed
+  8  extended      ext0  ; IndexAddr [3]int  [p1,r1] -> [p2]
      ; Tail.go:2      a := [...]int{1, 2, 3}
- 10  extended      ext4  ; PackedStore int  [p1,r2] -> []
- 11  extended      ext5  ; PackedStore int  [p2,r3] -> []
- 12  extended      ext6  ; PackedStore int  [p3,r4] -> []
+  9  store         p2 r2 shp1  ; int
+     ; Tail.go:1  func Tail() int {
+ 10  extended      ext1  ; IndexAddr [3]int  [p1,r2] -> [p3]
+     ; Tail.go:2      a := [...]int{1, 2, 3}
+ 11  store         p3 r3 shp1  ; int
+     ; Tail.go:1  func Tail() int {
+ 12  extended      ext2  ; IndexAddr [3]int  [p1,r3] -> [p4]
+     ; Tail.go:2      a := [...]int{1, 2, 3}
+ 13  store         p4 r4 shp1  ; int
+ 14  load          p5 p1 shp0  ; [3]int
+ 15  store         p0 p5 shp0  ; [3]int
      ; Tail.go:3      s := a[1:2:2]
- 13  extended      ext7  ; Slice [3]int  [p0,r2,r3,r3] -> [v5] packed
+ 16  extended      ext3  ; Slice [3]int  [p0,r2,r3,r3] -> [v6]
      ; Tail.go:4      s = append(s, 9)
- 14  extended      ext8  ; PackedArray [1]int  [] -> [p6]
+ 17  alloc         p7 shp2  ; [1]int
      ; Tail.go:1  func Tail() int {
- 15  extended      ext9  ; IndexAddr [1]int  [p6,r1] -> [p7] packed
- 16  extended      ext10  ; PackedStore int  [p7,r6] -> []
- 17  const         r17 wrd1  ; word 0x0
- 18  const         r18 wrd1  ; word 0x0
- 19  const         r19 wrd1  ; word 0x0
- 20  extended      ext11  ; Slice [1]int  [p6,r17,r18,r19] -> [v8] packed
-                          ; flags=3
-     ; Tail.go:4      s = append(s, 9)
- 21  extended      ext12  ; Append []int  [v5,v8] -> [v9] packed
-     ; Tail.go:5      copy(s[:1], a[:1])
+ 18  extended      ext4  ; IndexAddr [1]int  [p7,r1] -> [p8]
+ 19  store         p8 r7 shp1  ; int
+ 20  const         r18 wrd1  ; word 0x0
+ 21  const         r19 wrd1  ; word 0x0
  22  const         r20 wrd1  ; word 0x0
- 23  const         r21 wrd1  ; word 0x0
- 24  extended      ext13  ; Slice []int  [v9,r20,r2,r21] -> [v10] packed flags=2
- 25  const         r22 wrd1  ; word 0x0
- 26  const         r23 wrd1  ; word 0x0
- 27  extended      ext14  ; Slice [3]int  [p0,r22,r2,r23] -> [v11] packed
-                          ; flags=2
- 28  extended      ext15  ; Copy []int  [v10,v11] -> [r12] packed
+ 23  extended      ext5  ; Slice [1]int  [p7,r18,r19,r20] -> [v9] flags=3
+     ; Tail.go:4      s = append(s, 9)
+ 24  extended      ext6  ; Append []int  [v6,v9] -> [v10]
+     ; Tail.go:5      copy(s[:1], a[:1])
+ 25  const         r21 wrd1  ; word 0x0
+ 26  const         r22 wrd1  ; word 0x0
+ 27  extended      ext7  ; Slice []int  [v10,r21,r2,r22] -> [v11] flags=2
+ 28  const         r23 wrd1  ; word 0x0
+ 29  const         r24 wrd1  ; word 0x0
+ 30  extended      ext8  ; Slice [3]int  [p0,r23,r2,r24] -> [v12] flags=2
+ 31  extended      ext9  ; Copy []int  [v11,v12] -> [r13]
      ; Tail.go:6      return a[1]*10 + s[1]
- 29  extended      ext16  ; IndexAddr [3]int  [p0,r2] -> [p12] packed
- 30  extended      ext17  ; PackedLoad int  [p12] -> [r13]
- 31  mul.i64       r14 r13 r15
- 32  load.index.word r16 v9 r2
- 33  add.i64       r0 r14 r16
- 34  ret
+ 32  extended      ext10  ; IndexAddr [3]int  [p0,r2] -> [p13]
+ 33  load          r14 p13 shp1  ; int
+ 34  mul.i64       r15 r14 r16
+ 35  load.index.r  r17 v10 r2
+ 36  add.i64       r0 r15 r17
+ 37  ret
 ```
 <!-- /bytecode -->
 
@@ -2152,12 +2161,12 @@ fun1 Spread   R=12 P=8
      ; Spread.go:16      a, b := (Duo[int]{5, 6}).Both()
   4  alloc         p0 shp0  ; plugin.Duo[int]
   5  extended      ext0  ; FieldAddr plugin.Duo[int].Left (int)  [p0] -> [p1]
-  6  extended      ext1  ; FieldAddr plugin.Duo[int].Right (int)  [p0] -> [p2]
-  7  store         p1 r1 shp1  ; int
+  6  store         p1 r1 shp1  ; int
+  7  extended      ext1  ; FieldAddr plugin.Duo[int].Right (int)  [p0] -> [p2]
   8  store         p2 r2 shp1  ; int
   9  load          p3 p0 shp0  ; plugin.Duo[int]
  10  move.p        p8 p3
- 11  call.func     fun3  ; (plugin.Duo[int]).Both[int]$3
+ 11  call.func     fun3  ; (plugin.Duo[int]).Both$3
  12  move.r        r3 r12
  13  move.r        r4 r13
      ; Spread.go:17      return add([]int{a, b}...)
@@ -2202,7 +2211,7 @@ fun2 add   R=10 P=2
  12  move.r        r0 r2
  13  ret
 
-fun3 (plugin.Duo[int]).Both[int]$3   R=4 P=4
+fun3 (plugin.Duo[int]).Both$3   R=4 P=4
      ; Spread.go:3  func (d Duo[T]) Both() (T, T) {
   0  alloc         p1 shp0  ; plugin.Duo[int]
   1  store         p1 p0 shp0  ; plugin.Duo[int]

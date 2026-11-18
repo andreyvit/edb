@@ -9,6 +9,27 @@ concrete generic instances, range functions and defer/panic/recover. It excludes
 goroutines, channels, `unsafe` and arbitrary native imports. Source is limited
 to 1 MiB. Unsupported constructs fail compilation.
 
+## Packages
+
+![Package layers: gox on top, then evmbind, evmcompiler and evmasm, evm, kvo, and values at the bottom](_docs/packages.svg)
+
+Each package imports only packages below it. `evm` imports `kvo` for record
+support; `kvo`, `nativebind` and `values` never import the VM, so a host can use
+the data model without it.
+
+| Package | Imports |
+|---|---|
+| `gox` | `evm`, `evmbind`, `evmcompiler`, `evmruntime`, `values` |
+| `evmbind` | `evm`, `evmcompiler`, `kvo`, `nativebind`, `values` |
+| `evmcompiler` | `evm`, `kvo`, `nativebind`, `values` |
+| `evmasm` | `evm`, `values` |
+| `evm` | `kvo`, `kvo/codec/row2`, `nativebind`, `values` |
+| `kvo/codec/fast1` | `kvo` |
+| `kvo` | `kvo/codec/msgpack`, `kvo/codec/row2`, `nativebind`, `values` |
+| `kvo/codec/row2`, `kvo/codec/msgpack` | `values` |
+| `nativebind` | `values` |
+| `values`, `evmruntime` | nothing |
+
 ## Compile, link, run
 
 ```go
@@ -54,16 +75,67 @@ implementations. Reuse the schema so nominal type identities match. Generated
 bindings call Go directly; reflection is the fallback. Native pointers retain
 their identity and mutations. The host must synchronize concurrent access.
 
+`Package.Values` exposes host-owned bindings such as `db.Customers`. Each
+`ExternalValue` declares its type and a `Read` callback that returns the value.
+Scripts can copy it and call its methods. They cannot replace or take the
+address of the package binding; a returned pointer still retains its normal
+aliasing and mutation behavior. Reads use the host-call ABI and must not
+invalidate borrowed records or change transaction scopes. These bindings
+appear as variables in generated package documentation.
+
 Manual APIs use `Package.Types`, `Functions` and `Methods`; see
 [binding declarations](_docs/BINDINGS.md). Only supplied exports satisfy imports.
 A `Call` and its argument/result windows are borrowed for that callback. Read
 arguments before overwriting overlapping result slots; never retain the windows.
 Host callbacks must honor cancellation themselves.
 
+For runtime native closures, cache `NewNativeFunctionType(signature)` with the
+bindings, then use `Call.NativeFunction(type, closure)` to produce a typed
+function value. This supports returned iterators, yield functions and bound
+host state without changing the linked program. Guest calls, deferred calls and
+`Call.RunCallbackArgs` accept these values and share invocation limits. A native
+function value belongs to its creating program; another program cannot call it.
+Its captured host state can outlive an invocation, so the host must enforce any
+borrowed transaction lifetime. Never capture the creating `Call`. The function
+holder allocation is metered; native closure bodies and captured allocations
+remain the host's responsibility. A nil native function produces a nil value.
+
+For a host callback passed into the initial invocation, use
+`Program.NativeFunction(type, closure)` and pass the returned value to `Run`.
+This supports streaming row writers and yield callbacks supplied by the host.
+The host owns the input-holder allocation; execution uses the VM's invocation
+limits and propagates callback errors. Use `Call.NativeFunction` for functions
+created during execution so their holder allocations are metered.
+
+To retain a callable beyond its current invocation, use
+`Program.FunctionValue(value)` and keep the returned `*FunctionHandle`.
+`VM.RunFunction` and `RunFunctionWithBudget` accept guest closures, bound
+methods, static native functions and runtime native closures. The handle keeps
+captures alive without copying them and rejects invocation in another program.
+The receiving VM supplies globals and initialization; mutable captured state
+remains shared even across VMs or a VM reset. Synchronize concurrent calls and
+validate any captured host resource lifetimes. Signature inspection returns a
+copy. `NamedFunctionValue` remains the stricter public, noncapturing entry API.
+
+`TypeDecl.NativeCodec` supplies contextual conversion for native field values
+whose representation differs from their VM type. Decode and Encode receive the
+current `Call` for program checks and allocation accounting. They must leave its
+argument/result window unchanged and must not retain it. Native field access,
+address loads/stores and struct snapshots use these converters. Linked programs
+copy codec declarations; conflicting declarations for one type fail linking.
+
 A package may also supply Go `Source`. Its shared scalar types and methods can
 compile as guest code; see [shared scalar source](#shared-scalar-source).
 `PackageSource`, `PackagePaths` and `PackagesSource` print the script-facing API
 for tooling or an agent writing a plugin.
+
+Use `evmcompiler.DeclarationOptions.Annotations` to select application-specific
+function annotations when printing declarations. The callback receives the
+package path, function name, and raw declaration comments, and returns comment
+lines (including their `//` prefix). Call `options.PackageSource(...)` to apply
+it. Native bindings retain comments in `ExternalFunction.Doc`; source-package
+comments are read from their declarations. The default printer adds no
+application annotations, and EVM does not interpret them.
 
 ## Limits and errors
 
@@ -105,6 +177,13 @@ Create a model package once:
 ```go
 models, err := evm.ModelPackage("m", schema)
 ```
+
+Model declarations may call `ModelBuilder.SetRowName("TenantSettingsRow")` to
+set the generated row type name. Without an override, the model's schema name
+supplies the usual exported Go name. Mutable types append `Edit`. Duplicate
+or invalid names fail package creation. The override does not alter stored
+model identity or property codes.
+
 
 A customer model exposes `m.Customer` and `m.CustomerEdit`. Selectors come from
 the model, including local and qualified aliases. The host supplies lookup,
@@ -181,6 +260,48 @@ transaction bookkeeping can repair an incorrect declaration.
 
 ## Shared scalar source
 
+A source package can bind bodyless function declarations through matching
+`ExternalFunction` entries. Generic declarations use `Instantiate`: it receives
+the concrete VM type arguments and returns a concrete signature and native
+call. The compiler checks that signature against the instantiated Go declaration;
+the linker binds it again and checks the import signature. The factory must be
+deterministic, reject unsupported type arguments, and return no further factory.
+
+Fixed-receiver generic source methods use `ExternalMethod.Instantiate`, returning
+a receiver-free signature. The native call receives the receiver in argument
+zero as usual. Inference, explicit type arguments, function and method values,
+and method expressions use the same specialized bindings.
+
+`TypeDecl.SourceName` maps a source-declared type to a native shape. For a generic
+type, `TypeArgs` selects a concrete instance using existing VM type identities.
+For example, `SourceName: "Index", TypeArgs: []*values.Type{values.StringType}`
+maps `Index[string]`; register its pointer shape separately as an unnamed type.
+The compiler checks the source fields against the supplied shape. Native-backed
+fields and guest allocations use the shape's native layout.
+
+Methods on generic receivers need a bodyless source declaration, such as
+`func (i *Index[K]) Read() K`, and an `ExternalMethod` for each concrete
+receiver. The source signature supplies type substitution; bindings are kept
+separate by receiver type. These methods support direct calls, method values,
+method expressions and interface dispatch. They do not use `Instantiate`.
+
+Source declarations can share a package with native types, records, values,
+functions, and methods. Such mixed packages must contain declarations only;
+function bodies belong in separate source packages. Declare method receivers in
+source and map their native shapes with `SourceName`. Native declarations are
+seeded before source checking. A native `TypeDecl.Name` struct may contain or
+embed a registered source generic instance, including an instance parameterized
+by that struct. The compiler fills these native fields after binding the source
+instances, then validates their constraints. Registered instance arguments are
+resolved before their consumers; registration order does not define type identity.
+
+While the package source is being checked, those deferred native structs do not
+yet have fields. Source declarations therefore cannot use their fields in constant
+expressions, use them as map keys, or use them as arguments to layout-dependent
+constraints such as `comparable`. Declare such types in source and register their
+native layouts through `SourceName` instead. Consumer scripts see the completed
+native structs and can use their fields and constraints normally.
+
 A package can provide `Source` instead of native declarations. Its functions
 and methods compile as guest Go code. `SharedTypes` preserves a native scalar's
 type identity across host signatures and KVO fields:
@@ -215,3 +336,32 @@ costs.
 go test ./evm/... ./values/... ./nativebind/...
 go run ./evm/EVMBook-rebuild.go
 ```
+
+## Execution coverage
+
+Create `coverage := evm.NewCoverage(program)` and call
+`vm.SetCoverage(coverage)` before execution. `SetCoverage(nil)` disables it.
+Guest calls and synchronous native-to-guest callbacks share the collector.
+Collectors belong to one linked program and are not concurrent: collect each
+concurrent run separately, then `Merge` after the runs finish.
+
+`Instructions` returns counts, conditional jump outcomes, and source positions,
+including instructions never executed. `Lines` groups these by source file and
+line. A line is complete only when all its instructions and both outcomes of
+its conditional jumps were observed. Source positions without a line number
+are excluded. These are bytecode-level diagnostics; host code and instructions
+removed by compilation are not measured.
+
+Loop fusion can duplicate a source condition into an entry test and a back
+edge. Source reports combine their normalized outcomes; raw counts retain
+both machine branches. Proven constant entry guards of unrolled loops have
+no source coverage obligation; raw counters retain them. Boolean conditions
+map to their use sites, including repeated tests of the same parameter.
+This metadata does not change execution.
+
+Coverage selects a generated interpreter at invocation entry. The ordinary
+interpreter has no per-instruction coverage checks. Fused operations remain
+fused; their source positions attribute the execution. Fused comparisons also
+record the consumed jump's outcome. Coverage bypasses float-loop acceleration
+to observe each iteration. Regenerate with `go generate ./evm`; a test rejects
+stale generated code.

@@ -2,7 +2,9 @@ package values
 
 import (
 	"context"
+	"hash/maphash"
 	"math"
+	"reflect"
 	"unsafe"
 )
 
@@ -11,7 +13,13 @@ import (
 // Scalar cells hold one Value. Structs/arrays flatten their members into cells;
 // their register values point to immutable snapshots (nil means all zero).
 type Shape struct {
-	Native *NativeLayout // optional live Go representation, distinct from Cells
+	CellStruct       *CellStruct
+	Native           *NativeLayout // optional live Go representation, distinct from Cells
+	NativeAllocation *NativeLayout // backing for newly allocated collections; does not change stored values
+	// NativePointerType marks a typed-pair physical representation of a live Go
+	// pointer. Representations of the same logical type and Go pointer type
+	// compare by address, independently of their field-access plans.
+	NativePointerType reflect.Type
 	// DisplayName is optional source-language spelling, prepared at compile time.
 	DisplayName string
 	Methods     []Method
@@ -63,6 +71,8 @@ const (
 	// TypedPairKind carries a registered physical layout and auxiliary word.
 	TypedPairKind
 	TimestampKind
+	// NativeValueKind retains an opaque Go interface with native equality.
+	NativeValueKind
 )
 
 func (s *Shape) Aggregate() bool {
@@ -101,13 +111,29 @@ func CellAt(p unsafe.Pointer, n uint64) unsafe.Pointer {
 	}
 	return unsafe.Add(p, uintptr(n)*unsafe.Sizeof(Value{}))
 }
-func CellSlice(p unsafe.Pointer, n uint64) []Value { return unsafe.Slice((*Value)(p), int(n)) }
+func CellSlice(p unsafe.Pointer, n uint64) []Value {
+	if n == 0 {
+		return nil
+	}
+	return unsafe.Slice((*Value)(p), int(n))
+}
 
 func (s *Shape) Comparable() bool {
+	if s.CellStruct != nil {
+		for _, f := range s.Fields {
+			if !f.Shape.Comparable() {
+				return false
+			}
+		}
+		return true
+	}
 	switch s.Kind {
 	case SliceKind, MapKind, FunctionKind:
 		return false
 	case StructKind:
+		if native := s.nativeComparison(); native != nil && !native.Comparable {
+			return false
+		}
 		for i := range s.Fields {
 			f := &s.Fields[i]
 			if !f.Shape.Comparable() {
@@ -125,6 +151,15 @@ func (s *Shape) Equal(a, b Value, ts *TypeTable) (bool, error) {
 
 // EqualContext allows cancellation during traversal of compound values.
 func (s *Shape) EqualContext(ctx context.Context, a, b Value, ts *TypeTable) (bool, error) {
+	if s.CellStruct != nil {
+		for i, f := range s.Fields {
+			equal, err := f.Shape.EqualContext(ctx, s.CellStruct.Get(a, i), s.CellStruct.Get(b, i), ts)
+			if err != nil || !equal {
+				return equal, err
+			}
+		}
+		return true, nil
+	}
 	switch s.Kind {
 	case InterfaceKind:
 		if err := ctx.Err(); err != nil {
@@ -149,8 +184,10 @@ func (s *Shape) EqualContext(ctx context.Context, a, b Value, ts *TypeTable) (bo
 			return false, &ComparisonError{Type: shape.Type.Name()}
 		}
 		return shape.EqualContext(ctx, x, y, ts)
+	case NativeValueKind:
+		return nativeEqual(a, b)
 	case TimestampKind:
-		return a.AsTime().Equal(b.AsTime()), nil
+		return a.AsTime() == b.AsTime(), nil
 	case StringKind:
 		return a.AsString() == b.AsString(), nil
 	case FloatKind:
@@ -161,8 +198,16 @@ func (s *Shape) EqualContext(ctx context.Context, a, b Value, ts *TypeTable) (bo
 		if s.PointerLike && a.P == nil && b.P == nil {
 			return true, nil
 		}
-		return a == b, nil
+		if a == b {
+			return true, nil
+		}
+		ar, br := a.Representation().Shape(), b.Representation().Shape()
+		return s.PointerLike && ar != nil && br != nil && ar.Type == br.Type && ar.NativePointerType != nil && ar.NativePointerType == br.NativePointerType && a.P == b.P, nil
 	case StructKind:
+		if s.nativeComparison() != nil {
+			return s.equalNative(ctx, a, b, ts)
+		}
+
 		for i := range s.Fields {
 			if i&255 == 255 {
 				if err := ctx.Err(); err != nil {
@@ -214,6 +259,18 @@ func (s *Shape) Hash(v Value, ts *TypeTable) (uint64, error) {
 
 // HashContext allows cancellation during traversal of compound values.
 func (s *Shape) HashContext(ctx context.Context, v Value, ts *TypeTable) (uint64, error) {
+	if s.CellStruct != nil {
+		var h uint64
+		for i, f := range s.Fields {
+			n, err := f.Shape.HashContext(ctx, s.CellStruct.Get(v, i), ts)
+			if err != nil {
+				return 0, err
+			}
+			h = hashMix(h, n)
+		}
+		return h, nil
+	}
+
 	h := uint64(14695981039346656037)
 	switch s.Kind {
 	case InterfaceKind:
@@ -248,9 +305,10 @@ func (s *Shape) HashContext(ctx context.Context, v Value, ts *TypeTable) (uint64
 			}
 		}
 		return h, nil
+	case NativeValueKind:
+		return nativeHash(v)
 	case TimestampKind:
-		t := v.AsTime()
-		return hashMix(uint64(t.Unix()), uint64(t.Nanosecond())), nil
+		return maphash.Comparable(nativeHashSeed, v.AsTime()), nil
 	case FloatKind:
 		return floatHash(s.Bits, v), nil
 	case PointerKind:
@@ -259,8 +317,15 @@ func (s *Shape) HashContext(ctx context.Context, v Value, ts *TypeTable) (uint64
 		if s.PointerLike && v.P == nil {
 			return 0, nil
 		}
+		if r := v.Representation().Shape(); s.PointerLike && r != nil && r.NativePointerType != nil {
+			return uint64(uintptr(v.P)), nil
+		}
 		return hashMix(v.R, uint64(uintptr(v.P))), nil
 	case StructKind:
+		if s.nativeComparison() != nil {
+			return s.hashNative(ctx, v, ts)
+		}
+
 		for i := range s.Fields {
 			if i&255 == 255 {
 				if err := ctx.Err(); err != nil {
@@ -313,8 +378,18 @@ func (s *Shape) HashContext(ctx context.Context, v Value, ts *TypeTable) (uint64
 func SliceValue(p unsafe.Pointer, length, capacity uint32) Value {
 	return Value{R: uint64(length) | uint64(capacity)<<32, P: p}
 }
-func (v Value) SliceLen() uint32 { return uint32(v.R) }
-func (v Value) SliceCap() uint32 { return uint32(v.R >> 32) }
+func (v Value) SliceLen() uint32 {
+	if view := v.NativeSlice(); view != nil {
+		return view.Length
+	}
+	return uint32(v.R)
+}
+func (v Value) SliceCap() uint32 {
+	if view := v.NativeSlice(); view != nil {
+		return view.Capacity
+	}
+	return uint32(v.R >> 32)
+}
 
 // Work bounds traversal of a value before hashing/comparison. It follows value
 // fields only, never pointers; repeated string fields count each traversal.
@@ -334,6 +409,14 @@ func (s *Shape) Work(v Value, limit uint64, ts *TypeTable) (uint64, bool) {
 		n += c
 		return true
 	}
+	if s.CellStruct != nil {
+		for i, f := range s.Fields {
+			if !add(f.Shape, s.CellStruct.Get(v, i)) {
+				return 0, false
+			}
+		}
+		return n, true
+	}
 	switch s.Kind {
 	case InterfaceKind:
 		if v != (Value{}) {
@@ -346,6 +429,10 @@ func (s *Shape) Work(v Value, limit uint64, ts *TypeTable) (uint64, bool) {
 			}
 		}
 	case StructKind:
+		if s.nativeComparison() != nil {
+			return s.workNative(v, limit, ts)
+		}
+
 		for i := range s.Fields {
 			f := &s.Fields[i]
 			if f.Name != "_" && !add(f.Shape, f.Shape.Stored(CellAt(v.P, f.Offset))) {
@@ -388,11 +475,15 @@ func floatHash(bits uint8, v Value) uint64 {
 // ComparisonError is a Go language panic condition, distinct from corrupt
 // interface storage. EVM may recover it; invalid type indexes stay fatal.
 type ComparisonError struct {
-	Type string
-	Hash bool
+	cause error
+	Type  string
+	Hash  bool
 }
 
 func (e *ComparisonError) Error() string {
+	if e.cause != nil {
+		return e.cause.Error()
+	}
 	if e.Hash {
 		return "hash of unhashable type " + e.Type
 	}

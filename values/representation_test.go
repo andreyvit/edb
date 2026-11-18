@@ -2,6 +2,7 @@ package values
 
 import (
 	"math"
+	"reflect"
 	"runtime"
 	"sync"
 	"testing"
@@ -122,5 +123,47 @@ func TestTypedPairNilSemantics(t *testing.T) {
 	hb, _ := pointer.Hash(Value{}, nil)
 	if ha != hb {
 		t.Fatal("equal nil values have different hashes")
+	}
+}
+
+func TestTypedPairNativePointerIdentity(t *testing.T) {
+	typ := NewType("record", Pair)
+	logical := &Shape{Type: typ, Kind: TypedPairKind, Cells: 1, PointerLike: true}
+	native := *logical
+	native.NativePointerType = reflect.TypeFor[*int]()
+	alternate := *logical
+	alternate.NativePointerType = reflect.TypeFor[*uint]()
+	otherModel := native
+	otherModel.Type = NewType("other record", Pair)
+	x := 17
+	p := unsafe.Pointer(&x)
+	a := TypedPair(RegisterRepresentation(&native), p, 0)
+	same := TypedPair(RegisterRepresentation(&native), p, 0)
+	cases := []struct {
+		v     Value
+		equal bool
+	}{
+		{same, true},
+		{TypedPair(RegisterRepresentation(&alternate), p, 0), false},
+		{TypedPair(RegisterRepresentation(&otherModel), p, 0), false},
+		{TypedPair(RegisterRepresentation(logical), p, 0), false},
+	}
+	for _, tc := range cases {
+		eq, err := logical.Equal(a, tc.v, nil)
+		if err != nil || eq != tc.equal {
+			t.Fatal(eq, err, tc.equal)
+		}
+		if eq {
+			ha, _ := logical.Hash(a, nil)
+			hb, _ := logical.Hash(tc.v, nil)
+			if ha != hb {
+				t.Fatal("native pointer hash differs")
+			}
+		}
+	}
+	wireA := TypedPair(RegisterRepresentation(logical), p, 8)
+	wireB := TypedPair(RegisterRepresentation(logical), p, 8)
+	if eq, err := logical.Equal(wireA, wireB, nil); err != nil || eq {
+		t.Fatal("encoded representation identity erased")
 	}
 }

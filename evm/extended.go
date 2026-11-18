@@ -13,6 +13,9 @@ import (
 // read. No list value escapes the instruction, so no VM temporary is needed.
 const RecordListDirect uint8 = 1
 
+// RecordValueReceiver reads a property from an immutable row value snapshot.
+const RecordValueReceiver uint8 = 2
+
 // ExtendedOp is an immutable bytecode operand descriptor, not an executable
 // callback. BC selects it for operations needing more than three operands.
 type ExtendedOp struct {
@@ -80,6 +83,7 @@ const (
 	ExtendedRecordList
 	ExtendedRecordListLen
 	ExtendedRecordListIndex
+	ExtendedNativeAddress
 )
 
 func snapshotShape(s *values.Shape, seen map[*values.Shape]*values.Shape) (*values.Shape, error) {
@@ -89,13 +93,19 @@ func snapshotShape(s *values.Shape, seen map[*values.Shape]*values.Shape) (*valu
 	if c := seen[s]; c != nil {
 		return c, nil
 	}
-	if s.Type == nil || s.Kind < values.BoolKind || s.Kind > values.TimestampKind || s.Cells > 1<<32 {
+	if s.Type == nil || s.Kind < values.BoolKind || s.Kind > values.NativeValueKind || s.Cells > 1<<32 {
 		return nil, fmt.Errorf("invalid storage shape")
+	}
+	if err := validateNativeAllocation(s); err != nil {
+		return nil, err
 	}
 	c := *s
 	if s.Native != nil {
 		if s.Native.New == nil || s.Native.Load == nil || s.Native.Store == nil {
 			return nil, fmt.Errorf("incomplete native layout")
+		}
+		if a := s.Native.Address; a != nil && (a.Encode == nil || a.Decode == nil) {
+			return nil, fmt.Errorf("incomplete native address codec")
 		}
 		if s.Kind == values.StructKind && len(s.Native.Fields) != len(s.Fields) {
 			return nil, fmt.Errorf("native field layout mismatch")
@@ -105,10 +115,9 @@ func snapshotShape(s *values.Shape, seen map[*values.Shape]*values.Shape) (*valu
 				return nil, fmt.Errorf("invalid native field layout")
 			}
 		}
-		n := *s.Native
-		n.Fields = slices.Clone(n.Fields)
-		c.Native = &n
+		c.Native = snapshotNativeLayout(s.Native, make(map[*values.NativeLayout]*values.NativeLayout))
 	}
+	c.NativeAllocation = snapshotNativeLayout(s.NativeAllocation, make(map[*values.NativeLayout]*values.NativeLayout))
 	seen[s] = &c
 	c.Fields = slices.Clone(s.Fields)
 	c.Methods = slices.Clone(s.Methods)
@@ -151,7 +160,7 @@ func snapshotShape(s *values.Shape, seen map[*values.Shape]*values.Shape) (*valu
 		if err != nil {
 			return nil, err
 		}
-		if c.Fields[i].Shape == nil || c.Fields[i].Offset > c.Cells || c.Fields[i].Shape.Cells > c.Cells-c.Fields[i].Offset {
+		if c.Fields[i].Shape == nil || (c.CellStruct == nil && (c.Fields[i].Offset > c.Cells || c.Fields[i].Shape.Cells > c.Cells-c.Fields[i].Offset)) {
 			return nil, fmt.Errorf("invalid field shape")
 		}
 	}
@@ -254,16 +263,26 @@ func (p *Program) validateExtended(f *linkedFunction, op ExtendedOp) bool {
 			leaf := child.PropByCode(op.ChildKey)
 			return leaf != nil && recordShapeMatches(leaf.AnyType(), s) && ins(pair) && outs(raw)
 		}
+		receiverRepr := op.Record.Pointer.Repr()
+		if op.Flags&RecordValueReceiver != 0 {
+			if op.Kind != ExtendedGetKey || op.Record.Mutable || op.Flags != RecordValueReceiver || op.Source == nil || op.Source.Kind != values.StructKind || op.Record.Value == nil || op.Source.Type != op.Record.Value {
+				return false
+			}
+			if layout := op.Source.Native; layout != nil && (layout.Address == nil || layout.Compare == nil || layout.OpaqueCell == 0 || layout.OpaqueCell > op.Source.Cells) {
+				return false
+			}
+			receiverRepr = ptr
+		}
 		if prop.TypeModel() != nil {
-			return op.Kind == ExtendedGetKey && (s.Kind == values.PointerKind || s.Kind == values.TypedPairKind) && ins(op.Record.Pointer.Repr()) && outs(s.Type.Repr())
+			return op.Kind == ExtendedGetKey && (s.Kind == values.PointerKind || s.Kind == values.TypedPairKind) && ins(receiverRepr) && outs(s.Type.Repr())
 		}
 		if !recordShapeMatches(prop.AnyType(), s) {
 			return false
 		}
 		if op.Kind == ExtendedSetKey {
-			return op.Record.Mutable && ins(ptr, s.Type.Repr()) && outs()
+			return op.Record.Mutable && ins(receiverRepr, s.Type.Repr()) && outs()
 		}
-		return ins(op.Record.Pointer.Repr()) && outs(s.Type.Repr())
+		return ins(receiverRepr) && outs(s.Type.Repr())
 	case ExtendedPackedArray:
 		return s.Kind == values.ArrayKind && packable(s.Elem) && ins() && outs(ptr)
 	case ExtendedPackedLoad:
@@ -275,19 +294,24 @@ func (p *Program) validateExtended(f *linkedFunction, op ExtendedOp) bool {
 	case ExtendedTypeAssert:
 		return ins(pair) && (outs(s.Type.Repr()) || outs(s.Type.Repr(), raw))
 	case ExtendedAddressLoad:
-		return ins(pair) && outs(s.Type.Repr())
+		return (s.Native == nil || s.Native.Address == nil) && ins(pair) && outs(s.Type.Repr())
+	case ExtendedNativeAddress:
+		return s.Native != nil && s.Native.Address != nil && s.Native.Address.Encode != nil && s.Native.Address.Decode != nil && ins(pair) && outs(pair)
 	case ExtendedNativeAlloc:
-		return s.NativeStorage() && ins() && outs(pair)
+		return (s.NativeStorage() || s.Kind == values.ArrayKind && s.NativeAllocation != nil) && ins() && outs(pair)
 	case ExtendedAddressStore:
 		return ins(pair, s.Type.Repr()) && outs()
 	case ExtendedFieldStore:
-		if s.Kind != values.StructKind || op.Index < VMFieldBase || op.Index&^VMFieldBase >= uint64(len(s.Fields)) {
+		if (s.Kind != values.StructKind && s.CellStruct == nil) || op.Index < VMFieldBase || op.Index&^VMFieldBase >= uint64(len(s.Fields)) {
 			return false
 		}
 		repr := s.Fields[op.Index&^VMFieldBase].Shape.Type.Repr()
+		if op.Flags&FieldValueCopy != 0 {
+			return s.CellStruct != nil && ins(pair, repr) && outs(pair)
+		}
 		return (ins(ptr, repr) || ins(pair, repr)) && outs()
 	case ExtendedFieldAddr, ExtendedField:
-		if s.Kind != values.StructKind || op.Index < VMFieldBase || op.Index&^VMFieldBase >= uint64(len(s.Fields)) || !(ins(ptr) || ins(pair)) {
+		if (s.Kind != values.StructKind && s.CellStruct == nil) || op.Index < VMFieldBase || op.Index&^VMFieldBase >= uint64(len(s.Fields)) || !(ins(ptr) || ins(pair)) {
 			return false
 		}
 		if op.Kind == ExtendedFieldAddr {
@@ -301,7 +325,7 @@ func (p *Program) validateExtended(f *linkedFunction, op ExtendedOp) bool {
 		if s.Kind != values.ArrayKind && s.Kind != values.SliceKind {
 			return false
 		}
-		if !ins(s.Type.Repr(), raw) {
+		if !ins(s.Type.Repr(), raw) && !(s.Kind == values.ArrayKind && ins(pair, raw)) {
 			return false
 		}
 		if op.Kind == ExtendedIndexAddr {
@@ -309,11 +333,11 @@ func (p *Program) validateExtended(f *linkedFunction, op ExtendedOp) bool {
 		}
 		return outs(s.Elem.Type.Repr())
 	case ExtendedSlice:
-		return (s.Kind == values.StringKind || s.Kind == values.SliceKind || s.Kind == values.ArrayKind) && op.Flags <= 3 && ins(s.Type.Repr(), raw, raw, raw) && outs(pair)
+		return (s.Kind == values.StringKind || s.Kind == values.SliceKind || s.Kind == values.ArrayKind) && op.Flags <= 3 && (ins(s.Type.Repr(), raw, raw, raw) || s.Kind == values.ArrayKind && ins(pair, raw, raw, raw)) && outs(pair)
 	case ExtendedMakeSlice:
 		return s.Kind == values.SliceKind && ins(raw, raw) && outs(pair)
 	case ExtendedSliceToArray:
-		return s.Kind == values.PointerKind && s.Elem.Kind == values.ArrayKind && ins(pair) && outs(ptr)
+		return s.Kind == values.PointerKind && s.Elem.Kind == values.ArrayKind && ins(pair) && outs(s.Type.Repr())
 	case ExtendedMakeMap:
 		return s.Kind == values.MapKind && (ins() || ins(raw)) && outs(ptr)
 	case ExtendedLookup:
@@ -351,6 +375,17 @@ func (p *Program) validateExtended(f *linkedFunction, op ExtendedOp) bool {
 		if src == nil || !ins(src.Type.Repr()) || !outs(s.Type.Repr()) {
 			return false
 		}
+		if (src.CellStruct != nil || s.CellStruct != nil) && src.LogicalKind() == values.StructKind && s.LogicalKind() == values.StructKind {
+			if len(src.Fields) != 2 || len(s.Fields) != 2 {
+				return false
+			}
+			for i := range s.Fields {
+				if src.Fields[i].Shape.Type != s.Fields[i].Shape.Type {
+					return false
+				}
+			}
+			return true
+		}
 		switch s.Kind {
 		case values.ComplexKind:
 			return src.Kind == values.ComplexKind
@@ -361,7 +396,7 @@ func (p *Program) validateExtended(f *linkedFunction, op ExtendedOp) bool {
 		}
 		return false
 	case ExtendedEqual:
-		return (s.Kind == values.StructKind || s.Kind == values.ArrayKind || s.Kind == values.ComplexKind || s.Kind == values.InterfaceKind || s.Kind == values.TypedPairKind || s.Kind == values.TimestampKind) && ins(s.Type.Repr(), s.Type.Repr()) && outs(raw)
+		return (s.Kind == values.StructKind || s.Kind == values.ArrayKind || s.Kind == values.ComplexKind || s.Kind == values.InterfaceKind || s.Kind == values.TypedPairKind || s.Kind == values.TimestampKind || s.Kind == values.SliceKind) && ins(s.Type.Repr(), s.Type.Repr()) && outs(raw)
 	case ExtendedComplex:
 		return s.Kind == values.ComplexKind && ins(raw, raw) && outs(s.Type.Repr())
 	case ExtendedComplexBinary:
@@ -432,7 +467,7 @@ func validateStorageShape(s *values.Shape, visiting map[*values.Shape]shapeValid
 		if repr != values.Pointer && repr != values.Pair {
 			return false
 		}
-	case values.StructKind, values.ArrayKind, values.MapKind:
+	case values.StructKind, values.ArrayKind, values.MapKind, values.NativeValueKind:
 		repr = values.Pointer
 	case values.SliceKind:
 		repr = values.Pair
@@ -454,6 +489,31 @@ func validateStorageShape(s *values.Shape, visiting map[*values.Shape]shapeValid
 				return false
 			}
 			cells += f.Shape.Cells
+		}
+		if s.Native != nil && s.Native.OpaqueCell != 0 {
+			if s.Native.OpaqueCell != cells+1 {
+				return false
+			}
+			if comparison := s.Native.Compare; comparison != nil {
+				if comparison.Zero == nil {
+					return false
+				}
+				field := 0
+				for _, step := range comparison.Steps {
+					if step.Field >= 0 {
+						if step.Field != field || field >= len(s.Fields) {
+							return false
+						}
+						field++
+					} else if step.Equal == nil || step.Hash == nil || step.Work == nil {
+						return false
+					}
+				}
+				if field != len(s.Fields) {
+					return false
+				}
+			}
+			cells++
 		}
 		return cells == s.Cells
 	case values.ArrayKind:
@@ -494,3 +554,53 @@ func ValidateShape(s *values.Shape) error {
 	}
 	return nil
 }
+
+// Physical slot metadata is part of the linked snapshot too. Preserve cycles
+// and sharing within a layout without retaining mutable declaration objects.
+func snapshotNativeLayout(layout *values.NativeLayout, seen map[*values.NativeLayout]*values.NativeLayout) *values.NativeLayout {
+	if layout == nil {
+		return nil
+	}
+	if copy := seen[layout]; copy != nil {
+		return copy
+	}
+	copy := *layout
+	seen[layout] = &copy
+	if layout.Address != nil {
+		address := *layout.Address
+		copy.Address = &address
+	}
+	if layout.Codec != nil {
+		codec := *layout.Codec
+		copy.Codec = &codec
+	}
+	copy.Fields = slices.Clone(layout.Fields)
+	for i := range copy.Fields {
+		copy.Fields[i].Layout = snapshotNativeLayout(copy.Fields[i].Layout, seen)
+	}
+	cloneSlice := func(source *values.NativeSliceLayout) *values.NativeSliceLayout {
+		if source == nil {
+			return nil
+		}
+		result := *source
+		result.Element = snapshotNativeLayout(source.Element, seen)
+		return &result
+	}
+	copy.Slice = cloneSlice(layout.Slice)
+	copy.Array = cloneSlice(layout.Array)
+	if layout.Map != nil {
+		m := *layout.Map
+		m.Key = snapshotNativeLayout(m.Key, seen)
+		m.Element = snapshotNativeLayout(m.Element, seen)
+		copy.Map = &m
+	}
+	if layout.Compare != nil {
+		comparison := *layout.Compare
+		comparison.Steps = slices.Clone(comparison.Steps)
+		copy.Compare = &comparison
+	}
+	return &copy
+}
+
+// FieldValueCopy distinguishes a value read from a fused address load.
+const FieldValueCopy uint8 = 1

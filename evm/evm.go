@@ -70,10 +70,15 @@ type VM struct {
 	call                 Call
 	running              bool
 	globals              []unsafe.Pointer
+	guestErrors          *guestErrorHost
+	callbackParent       *VM
+	callbackScope        *CallbackScope
+	activeNativeCall     *Call
 	initialized, failed  bool
 	allocated            allocationUsage
 	recordLists          []recordListIterator
 	recordListGeneration uint64
+	coverage             *Coverage
 }
 
 func New(p *Program) *VM {
@@ -115,9 +120,18 @@ func (vm *VM) RunWithBudget(ctx context.Context, entry string, args, results []v
 	if !ok {
 		return fmt.Errorf("unknown entry %q", entry)
 	}
-	f := &vm.program.functions[idx]
-	if len(args) != len(f.Signature.Params) || len(results) != len(f.Signature.Results) {
-		return fmt.Errorf("%s: argument/result count mismatch", entry)
+	return vm.runFunction(ctx, idx, values.Value{}, vm.program.functions[idx].Signature, args, results, call)
+}
+
+func (vm *VM) runFunction(ctx context.Context, idx int, value values.Value, signature Signature, args, results []values.Value, call Budget) error {
+	if vm.running {
+		return ErrReentry
+	}
+	if vm.failed {
+		return ErrInvalidState
+	}
+	if len(args) != len(signature.Params) || len(results) != len(signature.Results) {
+		return fmt.Errorf("argument/result count mismatch")
 	}
 	limits := vm.Limits
 	if limits.AllocationBytes == 0 {
@@ -235,13 +249,19 @@ func (vm *VM) RunWithBudget(ctx context.Context, entry string, args, results []v
 			vm.globals[i] = ptr
 		}
 		if vm.program.init >= 0 {
-			if err := vm.execute(vm.program.init, nil, nil, nil, budget); err != nil {
+			if err := vm.executeSelected(vm.program.init, nil, nil, nil, budget); err != nil {
 				return err
 			}
 		}
 		vm.initialized = true
 	}
-	if err := vm.execute(idx, nil, args, results, budget); err != nil {
+	var err error
+	if idx >= 0 {
+		err = vm.executeSelected(idx, value.P, args, results, budget)
+	} else {
+		err = vm.call.RunCallbackArgs(value, args, results)
+	}
+	if err != nil {
 		return err
 	}
 	clear(vm.recordLists)
@@ -256,10 +276,16 @@ func (vm *VM) Reset() error {
 	if vm.running {
 		return ErrReentry
 	}
+	if vm.callbackScope != nil {
+		vm.callbackScope.vm = nil
+		vm.callbackScope.context = nil
+		vm.callbackScope = nil
+	}
 	clear(vm.p)
 	clear(vm.r)
 	clear(vm.globals)
 	vm.globals = nil
+	vm.guestErrors = nil
 	vm.stack = vm.stack[:0]
 	vm.initialized = false
 	vm.failed = false
@@ -461,6 +487,25 @@ dispatch:
 				goto fault
 			}
 			cur.pc++
+		case opNativePointerLoad:
+			op := &vm.program.extendedOps[ins.BC()]
+			src, dst := op.In[0].Slot, op.Out[0].Slot
+			if r[src] != values.NativeAddress {
+				failure = vm.extended(cur, op, budget)
+				if failure != nil {
+					goto fault
+				}
+				break
+			}
+			if p[src] == nil {
+				failure = ErrNil
+				goto fault
+			}
+			v := op.Shape.Native.Load(p[src])
+			if v.P != nil {
+				v.R = values.NativeAddress
+			}
+			r[dst], p[dst] = v.R, v.P
 		case OpExtended:
 			if ins.A() == floatLoopMarker {
 				remaining = vm.floatBackedge(&cur, ins.BC(), remaining)
@@ -737,11 +782,8 @@ dispatch:
 			}
 
 			if ref.Native {
-				if env != nil {
-					return vm.trap(cur, ErrFunction)
-				}
 				budget.remaining = remaining
-				failure = vm.invokeNative(&cur, ref.Index, budget, f.position(cur.pc-1), false)
+				failure = vm.invokeFunctionNative(&cur, ref, env, budget, f.position(cur.pc-1))
 				remaining = budget.remaining
 				if failure != nil {
 					goto nativeFault
@@ -835,7 +877,15 @@ dispatch:
 		}
 		continue
 	nativeFault:
-		if _, ok := failure.(*standardPanic); !ok {
+		{
+			var guestFailure guestErrorPanic
+			if errors.As(failure, &guestFailure) {
+				failure = vm.call.guestErrorFailure(guestFailure.err)
+			}
+		}
+		switch failure.(type) {
+		case *standardPanic, *nativePanic:
+		default:
 			return vm.trap(cur, failure)
 		}
 	fault:
@@ -856,11 +906,24 @@ dispatch:
 }
 
 func (vm *VM) invokeNative(cur *frame, index uint32, budget *executionBudget, position SourcePosition, mayReturnRecord bool) error {
+	g := &vm.program.natives[index]
+	return vm.invokeNativeCall(cur, g, g.Call, budget, position)
+}
+
+func (vm *VM) invokeFunctionNative(cur *frame, ref FunctionRef, env unsafe.Pointer, budget *executionBudget, position SourcePosition) error {
+	if ref.Index == nativeFunctionIndex {
+		f := (*nativeFunction)(env)
+		return vm.invokeNativeCall(cur, &f.typ.native, f.call, budget, position)
+	}
+	return vm.invokeNative(cur, ref.Index, budget, position, false)
+}
+
+func (vm *VM) invokeNativeCall(cur *frame, g *linkedNative, call Native, budget *executionBudget, position SourcePosition) (err error) {
+	defer recoverGuestErrorPanic(&vm.call, &err)
 	if err := budget.contextErr(); err != nil {
 		return err
 	}
 	f := &vm.program.functions[cur.function]
-	g := &vm.program.natives[index]
 	rb, pb := cur.rb+f.RCount, cur.pb+f.PCount
 	rn, pn := g.rSize, g.pSize
 	if g.params.RCount < rn {
@@ -874,7 +937,11 @@ func (vm *VM) invokeNative(cur *frame, index uint32, budget *executionBudget, po
 	vm.call.R = vm.r[rb : rb+rn : rb+rn]
 	vm.call.P = vm.p[pb : pb+pn : pb+pn]
 	vm.call.usedR, vm.call.usedP = rb+rn, pb+pn
-	err := g.Call(&vm.call)
+
+	defer func() { vm.call.R, vm.call.P = nil, nil }()
+	leaveNativeCall := vm.call.enterNativeCall()
+	defer leaveNativeCall()
+	err = call(&vm.call)
 	vm.call.R, vm.call.P = nil, nil
 	if g.results.PCount < pn {
 		clear(vm.p[pb+g.results.PCount : pb+pn])

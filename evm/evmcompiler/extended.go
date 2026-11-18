@@ -47,11 +47,14 @@ func (f *lowerer) extended(kind evm.ExtendedKind, s *values.Shape, in, out []vre
 	f.emit(evm.WithBC(evm.OpExtended, 0, idx))
 }
 func (f *lowerer) extendedInstruction(i ssa.Instruction) bool {
+	if f.cellInstruction(i) {
+		return true
+	}
 	reg := func(v ssa.Value) vreg { return f.regs[v][0] }
 	switch i := i.(type) {
 	case *ssa.Alloc:
 		s := f.shape(i.Type().Underlying().(*types.Pointer).Elem())
-		if s.NativeStorage() && reg(i).typ.Repr() == values.Pair {
+		if (s.NativeStorage() || s.Kind == values.ArrayKind && s.NativeAllocation != nil) && reg(i).typ.Repr() == values.Pair {
 			f.extended(evm.ExtendedNativeAlloc, s, nil, f.regs[i], 0, 0, nil)
 			return true
 		}
@@ -84,7 +87,7 @@ func (f *lowerer) extendedInstruction(i ssa.Instruction) bool {
 		f.extended(evm.ExtendedFieldAddr, s, []vreg{reg(i.X)}, f.regs[i], evm.VMFieldBase|uint64(i.Field), 0, nil)
 	case *ssa.Field:
 		s := f.shape(i.X.Type())
-		f.extended(evm.ExtendedField, s, []vreg{reg(i.X)}, f.regs[i], evm.VMFieldBase|uint64(i.Field), 0, nil)
+		f.extended(evm.ExtendedField, s, []vreg{reg(i.X)}, f.regs[i], evm.VMFieldBase|uint64(i.Field), evm.FieldValueCopy, nil)
 	case *ssa.IndexAddr:
 		t := i.X.Type()
 		if ptr, ok := t.Underlying().(*types.Pointer); ok {
@@ -188,6 +191,9 @@ func (f *lowerer) builtin(call *ssa.Call, name string) bool {
 				f.emit(evm.ABC(evm.OpMoveR, dst.slot, args[0].slot, 0))
 				return true
 			case values.SliceKind:
+				if modelSliceShape(s) || f.c.env.mayViewNative(call.Call.Args[0].Type()) {
+					break
+				}
 				f.numericConvert(dst, args[0], evm.NumericType{Kind: evm.NumericUnsigned, Bits: 64}, evm.NumericType{Kind: evm.NumericUnsigned, Bits: 32})
 				return true
 			}
@@ -256,8 +262,12 @@ func (f *lowerer) extendedCompare(dst, x, y vreg, t types.Type, op token.Token) 
 	if s == nil {
 		return true
 	}
-	if s.Kind != values.StructKind && s.Kind != values.ArrayKind && s.Kind != values.ComplexKind && s.Kind != values.InterfaceKind && s.Kind != values.TypedPairKind && s.Kind != values.TimestampKind {
+	if s.Kind != values.StructKind && s.Kind != values.ArrayKind && s.Kind != values.ComplexKind && s.Kind != values.InterfaceKind && s.Kind != values.TypedPairKind && s.Kind != values.TimestampKind && !(s.Kind == values.SliceKind && (modelSliceShape(s) || f.c.env.mayViewNative(t))) {
 		return false
+	}
+	if !s.Comparable() && s.Kind != values.SliceKind {
+		f.c.fail(f.pos, "type %s is not comparable", t)
+		return true
 	}
 	f.extended(evm.ExtendedEqual, s, []vreg{x, y}, []vreg{dst}, 0, 0, nil)
 	if op == token.NEQ {
@@ -265,4 +275,8 @@ func (f *lowerer) extendedCompare(dst, x, y vreg, t types.Type, op token.Token) 
 		f.emit(evm.ABC(evm.OpEqR, dst.slot, dst.slot, z.slot))
 	}
 	return true
+}
+
+func modelSliceShape(s *values.Shape) bool {
+	return s.Kind == values.SliceKind && (s.Elem.Kind == values.TypedPairKind || s.Elem.Native != nil && s.Elem.Native.Address != nil || modelSliceShape(s.Elem))
 }

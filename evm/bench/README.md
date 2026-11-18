@@ -1,12 +1,14 @@
 # EVM benchmarks
 
 Measure execution, allocations and build cost separately. Compile/link/warm-up
-stay outside execution timings. Database benchmarks include transaction and
-cursor work; check each report's sync and indexer settings before comparing.
+stay outside execution timings. Benchmarks that run scripts over real EDB tables
+live in `internal/evmbench`. They include transaction and cursor work; check each
+report's sync and indexer settings before comparing.
 
 ```sh
 go test ./evm/bench
 go test ./evm/bench -run '^$' -bench . -benchmem -cpu 1 -count 5 -benchtime=500ms
+go test ./internal/evmbench -run '^$' -bench . -benchmem -cpu 1 -count 5 -benchtime=500ms
 ```
 
 Run competing binaries sequentially with the same inputs; alternate their order.

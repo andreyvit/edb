@@ -110,3 +110,23 @@ func TestModelJSONDetachesNestedData(t *testing.T) {
 		t.Fatal(string(raw), err)
 	}
 }
+
+func TestModelRowNameOverride(t *testing.T) {
+	s := kvo.NewSchema()
+	customer := kvo.NewModel(s, kvo.NewEntityType(s, "customer"), func(b *kvo.ModelBuilder) {})
+	settings := kvo.NewModel(s, kvo.NewEntityType(s, "tenant_settings"), func(b *kvo.ModelBuilder) { b.SetRowName("TenantSettingsRow") })
+	pkg, err := evm.ModelPackage("models", s)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if pkg.Record(customer, false).Name != "Customer" || pkg.Record(settings, false).Name != "TenantSettingsRow" || pkg.Record(settings, true).Name != "TenantSettingsRowEdit" {
+		t.Fatal("row names not preserved")
+	}
+	if settings.Name() != "tenant_settings" {
+		t.Fatal("row name changed schema identity")
+	}
+	kvo.NewModel(s, kvo.NewEntityType(s, "other_settings"), func(b *kvo.ModelBuilder) { b.SetRowName("TenantSettingsRow") })
+	if _, err := evm.ModelPackage("models", s); err == nil {
+		t.Fatal("colliding row override accepted")
+	}
+}

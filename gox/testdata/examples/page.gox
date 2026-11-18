@@ -1,3 +1,5 @@
+package plugin
+
 func Page(
     b *gox.Builder,
     page string,
@@ -6,20 +8,20 @@ func Page(
     heading := title(page, len(names))
     item := func(name string) {
         <li>
-            <Button label={name}>
+            <Button page={page} label={name}>
                 <slot-body>
                     "Hello, "
                     name
                     "!"
                 </slot-body>
                 <slot-after>
-                    <span class="note">{page}</span>
+                    <span class="note">page</span>
                 </slot-after>
             </Button>
         </li>
     }
     <main>
-        <h1>{heading}</h1>
+        <h1>heading</h1>
         <ul>
             for _, name := range names {
                 item(name)

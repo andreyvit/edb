@@ -617,6 +617,11 @@ func (tx *Tx) SaveRecord(e *RecordEdit) {
 }
 
 func (tx *Tx) TrySaveRecord(e *RecordEdit) (ValueMeta, error) {
+	return tx.TrySaveRecordWith(e, nil)
+}
+
+// TrySaveRecordWith prepares pending editor changes after native save validation.
+func (tx *Tx) TrySaveRecordWith(e *RecordEdit, prepare func(*kvo.Editor) error) (ValueMeta, error) {
 	if e == nil || e.tx != tx || tx.closed {
 		return ValueMeta{}, errors.New("record edit belongs to another transaction")
 	}
@@ -624,6 +629,11 @@ func (tx *Tx) TrySaveRecord(e *RecordEdit) (ValueMeta, error) {
 	raw := tx.recordRaw(t, e.key)
 	if !bytes.Equal(raw, e.original) {
 		return ValueMeta{}, errors.New("record changed since opening edit")
+	}
+	if prepare != nil {
+		if err := prepare(e.editor); err != nil {
+			return e.meta, err
+		}
 	}
 	if payload := e.editor.MessagePack(); payload != nil {
 		if t.kvoModel.PrimaryKey() != nil && !bytes.Equal(e.key, t.EncodeKeyVal(t.recordKey(t.messagePackRecord(payload)))) {

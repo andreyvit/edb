@@ -30,6 +30,19 @@ func TestKVOProperties(t *testing.T) {
 	})
 	cm := kvo.NewModel(s, cust, func(b *kvo.ModelBuilder) { b.Prop(s.MustPropByCode(total)); b.Prop(s.MustPropByCode(child)) })
 	pkg := evm.Package{Path: "db", Records: []*evm.RecordType{evm.NewRecordType("Customer", cm, false), evm.NewRecordType("Bar", bm, false), evm.NewRecordType("Edit", cm, true), evm.NewRecordType("EditBar", bm, true)}}
+	hostEdit := kvo.EditEncoded(row2.Edit(row2.Empty(row2.Compact2))).WithModel(cm)
+	backing := new(int)
+	pkg.Functions = []evm.ExternalFunction{
+		{Name: "Open", Signature: evm.Signature{Results: []*values.Type{pkg.Record(cm, true).Pointer}}, Call: func(c *evm.Call) error { return c.SetBackedEditRecordResult(cm, hostEdit, backing) }},
+		{Name: "Check", Signature: evm.Signature{Params: []*values.Type{pkg.Record(cm, true).Pointer}, Results: []*values.Type{values.Boolean}}, Call: func(c *evm.Call) error {
+			e, b, err := c.MutableRecord(c.Argument(0), cm)
+			if err != nil {
+				return err
+			}
+			c.SetResult(0, values.Bool(e == hostEdit && b == backing && e.GetValue(total).AsInt() == 19))
+			return nil
+		}},
+	}
 	mod, err := evmcompiler.Compile("test.go", `import "db"
 func Change(c *db.Edit) { b:=c.bar; b.boz += 3; c.total, b.boz = b.boz, c.total }
 func Read(c *db.Customer) int64 { copy := *c; return copy.total * 10 + c.bar.boz }
@@ -56,6 +69,10 @@ func Keep(a,b *db.Edit) int64 {
 	return a.bar.next.boz - b.bar.next.boz
 }
 func Pair(c *db.Customer)int64 {return c.bar.boz+c.bar.units}
+var held *db.EditBar
+func Hold(c *db.Edit){copy:=*c;held=copy.bar}
+func Held()int64{held.boz++;return held.boz}
+func Native()bool{r:=db.Open();r.total=19;return db.Check(r)}
 `, pkg)
 	if err != nil {
 		t.Fatal(err)
@@ -166,12 +183,24 @@ func Pair(c *db.Customer)int64 {return c.bar.boz+c.bar.units}
 	_, foreign := evm.WithRecords(context.Background())
 	defer foreign.Close()
 	_ = foreign.Edit(cm, other) // Same index as the first handle in scope.
-	if _, err := foreign.Mutable(originalEdit, cm); err == nil {
-		t.Fatal("accepted a handle from another scope")
+	if got, err := foreign.Mutable(originalEdit, cm); err != nil || got != edit {
+		t.Fatal("mutable handle lost across scopes", got, err)
+	}
+	if err := vm.Run(ctx, "Hold", []values.Value{originalEdit}, nil); err != nil {
+		t.Fatal(err)
 	}
 	scope.Close()
+	if got, err := scope.Mutable(originalEdit, cm); err != nil || got != edit {
+		t.Fatal("mutable handle lost after scope close", got, err)
+	}
+	if err := vm.Run(context.Background(), "Held", nil, result[:]); err != nil || result[0].AsInt() != 9 {
+		t.Fatal("retained child failed without scope", result, err)
+	}
 	if err := vm.Run(ctx, "Read", args, result[:]); err != nil {
 		t.Fatal("immutable reads must not depend on the editor scope", err)
+	}
+	if err := vm.Run(context.Background(), "Native", nil, result[:]); err != nil || result[0].R != 1 {
+		t.Fatal("native backing without scope", result, err)
 	}
 	for _, src := range []string{"c.total++", "_ = c.nope", "return &c.total"} {
 		decl := "func Bad(c *db.Customer)"

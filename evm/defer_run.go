@@ -52,6 +52,16 @@ func (vm *VM) resolveFunction(v values.Value, signature uint32) (FunctionRef, un
 	if v.R == 0 {
 		return FunctionRef{}, nil, ErrNilFunction
 	}
+	if v.R == nativeFunctionValue {
+		f, err := vm.program.nativeFunction(v)
+		if err != nil {
+			return FunctionRef{}, nil, err
+		}
+		if !sameSignature(f.typ.native.Signature, vm.program.signatures[signature].Signature) {
+			return FunctionRef{}, nil, ErrFunction
+		}
+		return FunctionRef{Native: true, Index: nativeFunctionIndex}, v.P, nil
+	}
 	if v.R > uint64(len(vm.program.functionRefs)) {
 		return FunctionRef{}, nil, ErrFunction
 	}
@@ -81,7 +91,11 @@ func (vm *VM) resolveInvoke(v values.Value, desc *linkedInvoke) (FunctionRef, va
 	_, receiver, err := vm.program.typeShapes.Unpack(v)
 	return method.Function, receiver, err
 }
-func (vm *VM) callLayouts(ref FunctionRef) (Signature, Layout, Layout) {
+func (vm *VM) callLayouts(ref FunctionRef, env unsafe.Pointer) (Signature, Layout, Layout) {
+	if ref.Native && ref.Index == nativeFunctionIndex {
+		g := &(*nativeFunction)(env).typ.native
+		return g.Signature, g.params, g.results
+	}
 	if ref.Native {
 		g := &vm.program.natives[ref.Index]
 		return g.Signature, g.params, g.results
@@ -219,7 +233,7 @@ func (vm *VM) drain(cur *frame, budget *executionBudget) error {
 				}
 				continue
 			}
-			sig, params, results := vm.callLayouts(d.target)
+			sig, params, results := vm.callLayouts(d.target, d.env)
 			f := &vm.program.functions[cur.function]
 			next := frame{rb: cur.rb + f.RCount, pb: cur.pb + f.PCount}
 			if err := vm.grow(next.rb+max(params.RCount, results.RCount), next.pb+max(params.PCount, results.PCount), budget); err != nil {
@@ -230,7 +244,7 @@ func (vm *VM) drain(cur *frame, budget *executionBudget) error {
 			}
 			clear(args)
 			if d.target.Native {
-				if err := vm.invokeNative(cur, d.target.Index, budget, vm.program.functions[d.origin.function].position(d.origin.pc-1), false); err != nil {
+				if err := vm.invokeFunctionNative(cur, d.target, d.env, budget, vm.program.functions[d.origin.function].position(d.origin.pc-1)); err != nil {
 					if _, ok := err.(*standardPanic); ok {
 						if err := vm.beginPanic(cur, d.origin, values.Value{}, err, budget); err != nil {
 							return err

@@ -2,6 +2,8 @@ package gox
 
 import (
 	"fmt"
+	"go/scanner"
+	"go/token"
 	"html"
 	"strconv"
 	"strings"
@@ -13,6 +15,7 @@ type part struct {
 	arg  int
 }
 type attribute struct {
+	keyArg  int
 	name    string
 	parts   []part
 	boolean bool
@@ -59,6 +62,7 @@ type evmPos struct {
 }
 type preprocessor struct {
 	filename, source string
+	data             []byte
 	i                int
 	out              strings.Builder
 	marks            []markup
@@ -66,26 +70,60 @@ type preprocessor struct {
 }
 
 func preprocess(filename, source string, base int) (string, []markup, []int, error) {
-	p := &preprocessor{filename: filename, source: source}
-	for p.i < len(source) {
-		i := p.i
-		c := source[i]
-		if c == '<' && lineStart(source, i) {
-			if err := p.markupLine(base); err != nil {
+	p := &preprocessor{filename: filename, source: source, data: []byte(source)}
+	data := p.data
+	var scan scanner.Scanner
+	var file *token.File
+	offset := 0
+	reset := func() {
+		offset = p.i
+		file = token.NewFileSet().AddFile(filename, -1, len(data)-offset)
+		scan.Init(file, data[offset:], func(token.Position, string) {}, scanner.ScanComments)
+	}
+	reset()
+	var stack []token.Token
+	prev := token.ILLEGAL
+	for {
+		pos, tok, _ := scan.Scan()
+		i := offset + file.Offset(pos)
+		if tok == token.EOF {
+			p.copySource(len(source))
+			break
+		}
+		enabled := len(stack) == 0 || stack[len(stack)-1] == token.LBRACE
+		if tok == token.LSS && enabled {
+			p.copySource(i)
+			p.i = i
+			if endsStatement(prev) {
+				p.write(";", i)
+			}
+			if err := p.markupTag(base); err != nil {
 				return "", nil, nil, err
 			}
+			prev = token.SEMICOLON
+			reset()
 			continue
 		}
-		end := lexicalEnd(source, i)
-		if end > i {
-			p.write(source[i:end], i)
-			p.i = end
-			continue
+		switch tok {
+		case token.LPAREN, token.LBRACK, token.LBRACE:
+			stack = append(stack, tok)
+		case token.RPAREN, token.RBRACK, token.RBRACE:
+			if len(stack) > 0 {
+				stack = stack[:len(stack)-1]
+			}
 		}
-		p.write(string(c), i)
+		if tok != token.COMMENT {
+			prev = tok
+		}
+	}
+
+	return p.out.String(), p.marks, p.mapping, nil
+}
+func (p *preprocessor) copySource(end int) {
+	for p.i < end {
+		p.write(p.source[p.i:p.i+1], p.i)
 		p.i++
 	}
-	return p.out.String(), p.marks, p.mapping, nil
 }
 func (p *preprocessor) write(s string, origin int) {
 	p.out.WriteString(s)
@@ -93,49 +131,14 @@ func (p *preprocessor) write(s string, origin int) {
 		p.mapping = append(p.mapping, origin)
 	}
 }
-func lineStart(s string, i int) bool {
-	for i > 0 {
-		i--
-		if s[i] == '\n' {
-			break
-		}
-		if s[i] != ' ' && s[i] != '\t' && s[i] != '\r' {
-			return false
-		}
+func endsStatement(t token.Token) bool {
+	switch t {
+	case token.IDENT, token.INT, token.FLOAT, token.IMAG, token.CHAR, token.STRING,
+		token.BREAK, token.CONTINUE, token.FALLTHROUGH, token.RETURN,
+		token.INC, token.DEC, token.RPAREN, token.RBRACK, token.RBRACE:
+		return true
 	}
-	return true
-}
-func lexicalEnd(s string, i int) int {
-	if i >= len(s) {
-		return i
-	}
-	switch s[i] {
-	case '"', '\'', '`':
-		quote := s[i]
-		for j := i + 1; j < len(s); j++ {
-			if s[j] == quote {
-				return j + 1
-			}
-			if s[j] == '\\' && quote != '`' {
-				j++
-			}
-		}
-		return len(s)
-	case '/':
-		if strings.HasPrefix(s[i:], "//") {
-			if j := strings.IndexByte(s[i:], '\n'); j >= 0 {
-				return i + j
-			}
-			return len(s)
-		}
-		if strings.HasPrefix(s[i:], "/*") {
-			if j := strings.Index(s[i+2:], "*/"); j >= 0 {
-				return i + 2 + j + 2
-			}
-			return len(s)
-		}
-	}
-	return i
+	return false
 }
 func (p *preprocessor) position(i int) evmPos {
 	prefix := p.source[:i]
@@ -167,76 +170,70 @@ func (p *preprocessor) marker(m markup, args []string, base, origin int) {
 		}
 		p.write(")", argOrigin)
 	}
-	p.write(");", origin)
+	p.write(")", origin)
+	// An if initializer already supplies its separating semicolon.
+	end := p.i
+	for end < len(p.source) && unicode.IsSpace(rune(p.source[end])) {
+		end++
+	}
+	if m.kind != markupOpen || !m.selfClosing || end >= len(p.source) || p.source[end] != ';' {
+		p.write(";", origin)
+	}
 }
-func (p *preprocessor) markupLine(base int) error {
-	for p.i < len(p.source) && p.source[p.i] != '\n' {
-		i := p.i
-		switch p.source[i] {
-		case ' ', '\t', '\r':
-			p.i++
-		case '<':
-			if strings.HasPrefix(p.source[i:], "<!--") {
-				end := strings.Index(p.source[i+4:], "-->")
-				if end < 0 {
-					return p.fail(i, "unterminated HTML comment")
-				}
-				p.i = i + 4 + end + 3
-				p.marker(markup{kind: markupRaw, text: p.source[i:p.i]}, nil, base, i)
-				continue
-			}
-			if strings.HasPrefix(strings.ToLower(p.source[i:]), "<!doctype") {
-				end := strings.IndexByte(p.source[i:], '>')
-				if end < 0 {
-					return p.fail(i, "unterminated doctype")
-				}
-				p.i = i + end + 1
-				p.marker(markup{kind: markupRaw, text: p.source[i:p.i]}, nil, base, i)
-				continue
-			}
-			m, args, end, err := p.tag(i)
-			if err != nil {
-				return err
-			}
-			p.i = end
-			p.marker(m, args, base, i)
-			if m.kind == markupOpen && !m.void && (m.name == "script" || m.name == "style") {
-				if err = p.rawBody(m.name, base); err != nil {
-					return err
-				}
-			}
-		case '{':
-			expr, end, err := braced(p.source, i)
-			if err != nil {
-				return p.fail(i, err.Error())
-			}
-			p.i = end
-			p.marker(markup{kind: markupValue}, []string{expr}, base, i)
-		default:
-			return p.fail(i, "inline text must be quoted inside {expression}; put Go statements on their own lines")
+func (p *preprocessor) markupTag(base int) error {
+	i := p.i
+	if strings.HasPrefix(p.source[i:], "<!--") {
+		end := strings.Index(p.source[i+4:], "-->")
+		if end < 0 {
+			return p.fail(i, "unterminated HTML comment")
+		}
+		p.i = i + 4 + end + 3
+		p.marker(markup{kind: markupRaw, text: p.source[i:p.i]}, nil, base, i)
+		return nil
+	}
+	if len(p.source)-i >= 9 && strings.EqualFold(p.source[i:i+9], "<!doctype") {
+		end := strings.IndexByte(p.source[i:], '>')
+		if end < 0 {
+			return p.fail(i, "unterminated doctype")
+		}
+		p.i = i + end + 1
+		p.marker(markup{kind: markupRaw, text: p.source[i:p.i]}, nil, base, i)
+		return nil
+	}
+	m, args, end, err := p.tag(i)
+	if err != nil {
+		return err
+	}
+	p.i = end
+	p.marker(m, args, base, i)
+	if m.kind == markupOpen && !m.void && (m.name == "script" || m.name == "style") {
+		if err = p.rawBody(m.name, base); err != nil {
+			return err
 		}
 	}
 	return nil
 }
-func braced(s string, start int) (string, int, error) {
+func braced(s []byte, start int) (string, int, error) {
+	data := s[start+1:]
+	file := token.NewFileSet().AddFile("", -1, len(data))
+	var scan scanner.Scanner
+	scan.Init(file, data, func(token.Position, string) {}, scanner.ScanComments)
 	depth := 1
-	for i := start + 1; i < len(s); {
-		if e := lexicalEnd(s, i); e > i {
-			i = e
-			continue
-		}
-		switch s[i] {
-		case '{':
+	for {
+		pos, tok, _ := scan.Scan()
+		switch tok {
+		case token.EOF:
+			return "", start, fmt.Errorf("unterminated interpolation")
+		case token.LBRACE:
 			depth++
-		case '}':
+		case token.RBRACE:
 			depth--
 			if depth == 0 {
-				return s[start+1 : i], i + 1, nil
+				end := start + 1 + file.Offset(pos)
+				return string(s[start+1 : end]), end + 1, nil
 			}
 		}
-		i++
 	}
-	return "", start, fmt.Errorf("unterminated interpolation")
 }
 func (p *preprocessor) tag(start int) (markup, []string, int, error) {
 	s := p.source
@@ -286,6 +283,16 @@ func (p *preprocessor) tag(start int) (markup, []string, int, error) {
 			return m, nil, i, p.fail(i, "invalid attribute name")
 		}
 		a := attribute{name: s[n:i], boolean: true}
+		if strings.HasSuffix(a.name, ":") && i < len(s) && s[i] == '{' {
+			expr, end, err := braced(p.data, i)
+			if err != nil {
+				return m, nil, i, p.fail(i, err.Error())
+			}
+			a.keyArg = len(args) + 1
+			args = append(args, expr)
+			i = end
+		}
+
 		for i < len(s) && unicode.IsSpace(rune(s[i])) {
 			i++
 		}
@@ -299,7 +306,7 @@ func (p *preprocessor) tag(start int) (markup, []string, int, error) {
 				return m, nil, i, p.fail(start, "missing attribute value")
 			}
 			if s[i] == '{' {
-				expr, e, err := braced(s, i)
+				expr, e, err := braced(p.data, i)
 				if err != nil {
 					return m, nil, i, p.fail(i, err.Error())
 				}
@@ -315,7 +322,7 @@ func (p *preprocessor) tag(start int) (markup, []string, int, error) {
 						if i > n {
 							a.parts = append(a.parts, part{text: html.UnescapeString(s[n:i])})
 						}
-						expr, e, err := braced(s, i)
+						expr, e, err := braced(p.data, i)
 						if err != nil {
 							return m, nil, i, p.fail(i, err.Error())
 						}
@@ -339,7 +346,7 @@ func (p *preprocessor) tag(start int) (markup, []string, int, error) {
 			}
 		}
 		for _, old := range m.attrs {
-			if old.name == a.name {
+			if old.name == a.name && old.keyArg == 0 && a.keyArg == 0 {
 				return m, nil, i, p.fail(start, "duplicate attribute "+a.name)
 			}
 		}
@@ -380,7 +387,7 @@ func (p *preprocessor) rawBody(tag string, base int) error {
 		if j > start {
 			p.marker(markup{kind: markupRaw, text: p.source[start:j]}, nil, base, start)
 		}
-		expr, next, err := braced(p.source, j)
+		expr, next, err := braced(p.data, j)
 		if err != nil {
 			return p.fail(j, err.Error())
 		}

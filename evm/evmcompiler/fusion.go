@@ -73,6 +73,29 @@ func (f *lowerer) fuseLoopBackedge(latch, header *ssa.BasicBlock) bool {
 		f.code.Code[pc] = evm.ABCD12(op, counter, limit, step, uint16(delta)&0xfff)
 	}
 	f.unroll(header, body, latch, test, add, entry, pc)
+	// The entry test and fused back edge evaluate the same source condition.
+	if pc < len(f.code.Code) && (f.code.Code[pc].Op() == evm.OpLoopLtI64 || f.code.Code[pc].Op() == evm.OpLoopLeI64 || f.code.Code[pc].Op() == evm.OpLoopAddLtI64 || f.code.Code[pc].Op() == evm.OpLoopAddLeI64) {
+		for _, patch := range f.branches {
+			if patch.pc < f.labels[header.Index] || patch.pc >= entry {
+				continue
+			}
+			op := f.code.Code[patch.pc].Op()
+			if op != evm.OpJz && op != evm.OpJnz {
+				continue
+			}
+			if f.c.module.SourceBranches == nil {
+				f.c.module.SourceBranches = make(map[string]map[int]evm.SourceBranch)
+			}
+			branches := f.c.module.SourceBranches[f.code.Name]
+			if branches == nil {
+				branches = make(map[int]evm.SourceBranch)
+				f.c.module.SourceBranches[f.code.Name] = branches
+			}
+			branches[patch.pc] = evm.SourceBranch{PC: patch.pc, Inverted: op == evm.OpJz}
+			branches[pc] = evm.SourceBranch{PC: patch.pc}
+			break
+		}
+	}
 	if target := f.edge(header, exit); target != latch.Index+1 {
 		f.jump(evm.OpJump, 0, target)
 	}
@@ -127,6 +150,9 @@ func (f *lowerer) fuseSliceAccess(addr *ssa.IndexAddr, next ssa.Instruction) boo
 	if !ok || len(*addr.Referrers()) != 1 {
 		return false
 	}
+	if s := f.shape(addr.X.Type()); s.Native != nil && s.Native.Slice != nil || f.c.env.mayViewNative(slice.Elem()) {
+		return false
+	}
 	elem := f.shape(slice.Elem())
 	if elem == nil || elem.Cells != 1 || elem.Type.Repr() != values.Raw {
 		return false
@@ -150,6 +176,9 @@ func (f *lowerer) fuseSliceAccess(addr *ssa.IndexAddr, next ssa.Instruction) boo
 func (f *lowerer) fuseAdjacent(first, next ssa.Instruction) bool {
 	switch x := first.(type) {
 	case *ssa.FieldAddr:
+		if _, _, _, ok := f.cellLocal(x); ok {
+			return false
+		}
 		if len(*x.Referrers()) != 1 {
 			return false
 		}

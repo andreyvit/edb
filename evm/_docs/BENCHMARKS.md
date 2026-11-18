@@ -483,7 +483,7 @@ The transaction test reads all 512 packed rows after a successful commit
 and a subsequent aborted write, verifying that only the commit took effect.
 
 ```sh
-go test ./evm/bench -run '^$' -bench '^Benchmark(KVO(Compact)?(Bolt)?|CustomerRowCodec)$' -benchmem -cpu 1 -count 5 -benchtime=500ms
+go test ./internal/evmbench -run '^$' -bench '^Benchmark(KVO(Compact)?(Bolt)?|CustomerRowCodec)$' -benchmem -cpu 1 -count 5 -benchtime=500ms
 ```
 
 ## Indexed account-state table
@@ -513,7 +513,7 @@ Fast rows have selected Compact children. Their record and encoded-only views sk
 
 ```sh
 go generate ./internal/statrow
-go test ./evm/bench -run '^$' -bench '^BenchmarkAccountState' -benchmem -cpu 1 -benchtime=250ms -count=5
+go test ./internal/evmbench -run '^$' -bench '^BenchmarkAccountState' -benchmem -cpu 1 -benchtime=250ms -count=5
 ```
 
 Earlier measurements of draft KVO rows used the separate experimental bucket. The current record benchmarks use normal tables and include their row envelopes.
@@ -560,8 +560,8 @@ On the larger synthetic fixture (4,096 rows, 3,277 updates, six 200 ms samples),
 A full rebuild clears the balance index and visits all 576 stored KVO rows. With the struct callback it took 824 µs, 1,091 kB and 7,192 allocations. With the KV callback it took 673 µs, 911 kB and 6,516 allocations. The packed-only callback also took 673 µs. The latter two validate and reuse each stored payload. These are medians of six 350 ms samples per callback.
 
 ```sh
-go test ./evm/bench -run '^$' -bench '^BenchmarkAccountState$/.*/^WriteCustomers$' -benchmem -cpu 1 -benchtime 250ms -count 6
-go test ./evm/bench -run '^$' -bench '^BenchmarkAccountStateReindex$' -benchmem -cpu 1 -benchtime 350ms -count 6
+go test ./internal/evmbench -run '^$' -bench '^BenchmarkAccountState$/.*/^WriteCustomers$' -benchmem -cpu 1 -benchtime 250ms -count 6
+go test ./internal/evmbench -run '^$' -bench '^BenchmarkAccountStateReindex$' -benchmem -cpu 1 -benchtime 350ms -count 6
 ```
 
 ## Interpreter kernels

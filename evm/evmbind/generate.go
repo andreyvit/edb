@@ -3,21 +3,56 @@ package evmbind
 import (
 	"bytes"
 	"fmt"
-	"go/format"
 	"go/token"
+	"go/types"
 	"io/fs"
 	"reflect"
+	"sort"
 	"strings"
 
 	"github.com/andreyvit/edb/nativebind"
 	"github.com/andreyvit/edb/values"
+	"golang.org/x/tools/imports"
 )
 
 // Generate emits direct Go conversions and method calls in a separate package.
 func Generate(path, nativeImport, outputPackage string, files fs.FS) ([]byte, error) {
-	s, err := parse(path, files)
+	return GenerateWithImports(path, nativeImport, outputPackage, files, nil)
+}
+
+// GenerateWithImports preserves types shared with another declaration schema.
+func GenerateWithImports(path, nativeImport, outputPackage string, files fs.FS, imports map[string]*Schema) ([]byte, error) {
+	return GenerateWithOptions(path, nativeImport, outputPackage, files, Options{Imports: imports})
+}
+
+// GenerateWithOptions applies the same source imports and field omissions as New.
+// Runtime binding options are ignored.
+func GenerateWithOptions(path, nativeImport, outputPackage string, files fs.FS, opt Options) ([]byte, error) {
+	if opt.NativePackage == "" {
+		opt.NativePackage = nativeImport
+	}
+	s, err := parseOptions(path, files, nil, false, opt)
 	if err != nil {
 		return nil, err
+	}
+	return generateSource(s, nativeImport, outputPackage)
+}
+
+// GenerateTypesWithOptions emits bindings for the same source selection as NewTypes.
+func GenerateTypesWithOptions(path, nativeImport, outputPackage string, files fs.FS, names []string, opt Options) ([]byte, error) {
+	if opt.NativePackage == "" {
+		opt.NativePackage = nativeImport
+	}
+	s, err := parseOptions(path, files, names, true, opt)
+	if err != nil {
+		return nil, err
+	}
+	return generateSource(s, nativeImport, outputPackage)
+}
+
+func generateSource(s *source, nativeImport, outputPackage string) ([]byte, error) {
+	if s.hasGenericInstances() {
+		return nil, fmt.Errorf("generic native instances do not support generated bindings")
 	}
 	if !token.IsIdentifier(outputPackage) {
 		return nil, fmt.Errorf("invalid output package %q", outputPackage)
@@ -29,35 +64,74 @@ func Generate(path, nativeImport, outputPackage string, files fs.FS) ([]byte, er
 	ns := sortedNodes(s)
 	ids := map[*node]string{}
 	hasAPI := false
+	hasNamed := false
+	external := map[string]string{}
+	for _, n := range ns {
+		if n.genericType != nil {
+			types.TypeString(n.genericType, func(p *types.Package) string { external[s.nativeTypePath(p)] = ""; return "" })
+		}
+		if n.modelType != nil {
+			types.TypeString(n.modelType, func(p *types.Package) string { external[s.nativeTypePath(p)] = ""; return "" })
+		}
+		if n.nativeImport != "" {
+			external[n.nativeImport] = ""
+		}
+	}
+	var paths []string
+	for path := range external {
+		paths = append(paths, path)
+	}
+	sort.Strings(paths)
+	for i, path := range paths {
+		external[path] = fmt.Sprintf("dep%d", i)
+	}
 	hasHost := false
 	hasDirect := false
-	for _, n := range ns {
+	for index, n := range ns {
 		switch {
+		case n.kind == nodeRecord && n.model.row.Mutable:
+			ids[n] = fmt.Sprintf("MutableModel%d", index)
+		case n.kind == nodeFunctionHandle || n.kind == nodeRetainedFunction:
+			ids[n] = fmt.Sprintf("Function%d", index)
+			hasHost = true
+		case n.kind == nodeNativeFunction && !n.named:
+			ids[n] = fmt.Sprintf("NativeFunction%d", index)
+		case n.nativeImport != "":
+			ids[n] = fmt.Sprintf("Imported%d", index)
+		case (n.kind == nodePointer || n.kind == nodeRecord && n.elem != nil) && n.elem.nativeImport != "":
+			ids[n] = fmt.Sprintf("PtrImported%d", index)
 		case n.named:
 			ids[n] = "Type" + n.name
+		case n.kind == nodeStruct && !n.named:
+			ids[n] = fmt.Sprintf("Struct%d", index)
+		case n.kind == nodeSlice || n.kind == nodeMap:
+			ids[n] = fmt.Sprintf("Collection%d", index)
 		case n.inputOnly():
 			ids[n] = n.kind.String()
-		case n.kind == nodePointer:
+		case n.kind == nodePointer && !n.elem.named:
+			ids[n] = fmt.Sprintf("Pointer%d", index)
+		case n.kind == nodePointer || n.kind == nodeRecord && n.elem != nil:
 			ids[n] = "Ptr" + n.elem.name
 		default:
 			ids[n] = "Scalar" + strings.ToUpper(n.name[:1]) + n.name[1:]
 		}
-		hasAPI = hasAPI || n.named
+		hasNamed = hasNamed || n.named
+		hasAPI = hasAPI || n.named && n.nativeImport == ""
 	}
 	for _, op := range s.ops {
-		hasHost = hasHost || op.recv == nil
+		hasHost = hasHost || op.recv == nil && !op.packageFunction
 		hasDirect = hasDirect || op.directOpcode() != 0
 	}
 	hasFields, hasPointers := false, false
 	pointerElements := make(map[*node]bool)
 	for _, n := range ns {
 		hasFields = hasFields || n.kind == nodeStruct
-		hasPointers = hasPointers || n.kind == nodePointer
+		hasPointers = hasPointers || n.kind == nodePointer || n.kind == nodeSlice && !isModelSlice(n) || n.kind == nodeMap
 		if n.kind == nodePointer {
 			pointerElements[n.elem] = true
 		}
 	}
-	if hasAPI {
+	if hasNamed {
 		line("%q", "reflect")
 	}
 	if hasFields || hasPointers {
@@ -68,6 +142,9 @@ func Generate(path, nativeImport, outputPackage string, files fs.FS) ([]byte, er
 	}
 	if hasAPI {
 		line("api %q", nativeImport)
+	}
+	for _, path := range paths {
+		line("%s %q", external[path], path)
 	}
 	line("%q", "github.com/andreyvit/edb/evm/evmbind")
 	if hasFields {
@@ -81,15 +158,51 @@ func Generate(path, nativeImport, outputPackage string, files fs.FS) ([]byte, er
 		line("%q", "github.com/andreyvit/edb/values")
 	}
 	line(")")
-	typ := func(n *node) string {
+	var typ func(*node) string
+	typ = func(n *node) string {
+		if n.genericType != nil {
+			return types.TypeString(n.genericType, func(p *types.Package) string { return external[s.nativeTypePath(p)] })
+		}
+		if n.modelType != nil {
+			return types.TypeString(n.modelType, func(p *types.Package) string { return external[s.nativeTypePath(p)] })
+		}
+		if n.nativeImport != "" {
+			return external[n.nativeImport] + "." + n.nativeName
+		}
+		if n.kind == nodeRetainedFunction {
+			return "*evm.FunctionHandle"
+		}
+		if n.kind == nodeFunctionHandle {
+			return "*evm.NamedFunction"
+		}
 		if n.named {
 			return "api." + n.name
 		}
-		if n.kind == nodePointer {
-			if !n.elem.named {
-				return "*" + n.elem.name
+		if n.kind == nodePointer || n.kind == nodeRecord && n.elem != nil {
+			return "*" + typ(n.elem)
+		}
+		if n.kind == nodeSlice {
+			return "[]" + typ(n.elem)
+		}
+		if n.kind == nodeNativeFunction {
+			params := make([]string, len(n.functionArgs))
+			results := make([]string, len(n.functionOuts))
+			for i, arg := range n.functionArgs {
+				params[i] = typ(arg)
 			}
-			return "*api." + n.elem.name
+			for i, result := range n.functionOuts {
+				results[i] = typ(result)
+			}
+			result := "func(" + strings.Join(params, ",") + ")"
+			if len(results) == 1 {
+				result += " " + results[0]
+			} else if len(results) > 1 {
+				result += " (" + strings.Join(results, ",") + ")"
+			}
+			return result
+		}
+		if n.kind == nodeMap {
+			return "map[" + typ(n.key) + "]" + typ(n.elem)
 		}
 		return n.name
 	}
@@ -97,23 +210,68 @@ func Generate(path, nativeImport, outputPackage string, files fs.FS) ([]byte, er
 		i := ids[n]
 		line("func read%s(f *evmbind.Frame,v values.Value) %s {", i, typ(n))
 		switch n.kind {
-		case nodeStrings:
-			line("return f.Strings(v)")
-		case nodeJSONObject:
-			line("return f.JSONObject(v)")
+		case nodeTimestamp:
+			line("return v.AsTime()")
+		case nodeRecord:
+			if n.native.Kind() == reflect.Pointer {
+				line("return f.ModelArgument(%q,v).(%s)", n.name, typ(n))
+			} else {
+				line("return evmbind.ModelValueArgument[%s](f,%q,v)", typ(n), n.name)
+			}
+		case nodeError:
+			line("return f.DecodeError(v)")
+		case nodeAny:
+			line("return f.DecodeAny(v)")
+		case nodeSlice:
+			if isModelSlice(n) {
+				line("if v.SliceData()==nil{return nil};view:=v.NativeSlice();if view==nil || view.Layout.GoType.Elem()!=reflect.TypeFor[%s](){panic(%q)};return unsafe.Slice((*%s)(view.Data),view.Capacity)[:view.Length]", typ(n.elem), "model slice "+n.name+" requires matching native storage; explicit conversion required", typ(n.elem))
+				break
+			}
+			line("return (%s)(unsafe.Slice((*%s)(evmbind.NativeSliceData(v,reflect.TypeFor[%s]())),int(v.SliceCap()))[:int(v.SliceLen())])", typ(n), typ(n.elem), typ(n.elem))
+		case nodeMap:
+			line("return *(*%s)(unsafe.Pointer(&v.P))", typ(n))
+		case nodeFunctionHandle:
+			if n.boxedFunction {
+				line("return f.BoxedNamedFunction(v)")
+			} else {
+				line("return f.NamedFunction(v)")
+			}
+		case nodeRetainedFunction:
+			if n.boxedFunction {
+				line("return f.BoxedFunction(v)")
+			} else {
+				line("return f.Function(v)")
+			}
+		case nodeNativeFunction:
+			line("return f.DecodeNativeFunction(%q,v).(%s)", n.name, typ(n))
 		case nodeCallback:
 			line("return f.Callback(v)")
 		case nodeStruct:
-			line("return %s{", typ(n))
-			for _, k := range n.fields {
-				cell := fmt.Sprintf("evmbind.Field(v,%d,%t)", k.offset, k.t.shape.Aggregate())
-				line("%s:read%s(f,%s),", k.name, ids[k.t], cell)
+			if len(n.omittedFields) > 0 {
+				line("var x %s;if snapshot:=evmbind.Field(v,%d,false).P;snapshot!=nil{x=*(*%s)(snapshot)}", typ(n), n.shape.Cells-1, typ(n))
+				for _, k := range n.fields {
+					line("x.%s=read%s(f,evmbind.Field(v,%d,%t))", k.name, ids[k.t], k.offset, k.t.shape.Aggregate())
+				}
+				line("return x")
+			} else {
+				line("return %s{", typ(n))
+				for fieldIndex, k := range n.fields {
+					cell := fmt.Sprintf("evmbind.Field(v,%d,%t)", k.offset, k.t.shape.Aggregate())
+					if n.shape.CellStruct != nil {
+						cell = fmt.Sprintf("f.CellField(%q,v,%d)", n.name, fieldIndex)
+					}
+					line("%s:read%s(f,%s),", k.name, ids[k.t], cell)
+				}
+				line("}")
 			}
-			line("}")
 		case nodePointer:
-			line("if v.P==nil{return nil};if v.R==values.NativeAddress{return (%s)(v.P)};if old:=f.Object(%q,v.P);old!=nil{return old.(%s)};x:=new(%s);f.Remember(%q,v.P,x,func(){store%s(f,v,*x)});*x=read%s(f,evmbind.Field(v,0,%t));return x", typ(n), n.name, typ(n), typ(n.elem), n.name, ids[n.elem], ids[n.elem], n.elem.shape.Aggregate())
+			line("if v.P==nil{return nil};if v.R!=values.NativeAddress{panic(%q)};return (%s)(v.P)", "native pointer "+n.name+" requires native storage", typ(n))
 		case nodeInterface:
-			line("if v==(values.Value{}){return nil};return f.DecodeInterface(v).(%s)", typ(n))
+			if n.imported != nil {
+				line("if v==(values.Value{}){return nil};return f.DecodeTypedInterface(%q,v).(%s)", n.name, typ(n))
+			} else {
+				line("if v==(values.Value{}){return nil};return f.DecodeInterface(v).(%s)", typ(n))
+			}
 		default:
 			line("return %s", scalarRead(nativeKind(n), typ(n), "v"))
 		}
@@ -123,23 +281,62 @@ func Generate(path, nativeImport, outputPackage string, files fs.FS) ([]byte, er
 		}
 		line("func write%s(f *evmbind.Frame,x %s) values.Value{", i, typ(n))
 		switch n.kind {
+		case nodeTimestamp:
+			line("return f.Time(x)")
+		case nodeRecord:
+			if n.native.Kind() == reflect.Pointer {
+				line("return f.ModelResult(%q,x)", n.name)
+			} else {
+				line("return evmbind.ModelValueResult(f,%q,x)", n.name)
+			}
+		case nodeAny, nodeError:
+			line("return f.EncodeAny(x)")
+		case nodeSlice:
+			if isModelSlice(n) {
+				line("return f.NativeModelSliceResult(%q,unsafe.Pointer(unsafe.SliceData(x)),len(x),cap(x))", n.name)
+				break
+			}
+			line("if uint64(cap(x))>1<<32-1 {panic(%q)};return values.SliceValue(unsafe.Pointer(unsafe.SliceData(x)),uint32(len(x)),uint32(cap(x)))", "native slice exceeds VM capacity")
+		case nodeMap:
+			line("return values.Value{P:*(*unsafe.Pointer)(unsafe.Pointer(&x))}")
+		case nodeNativeFunction:
+			line("return f.EncodeNativeFunction(%q,x)", n.name)
+		case nodeRetainedFunction:
+			line("return f.EncodeFunction(%q,x)", n.name)
 		case nodeStruct:
-			line("v:=values.Value{P:f.New(%d)};store%s(f,v,x);return v", n.shape.Cells, i)
+			if n.shape.CellStruct != nil {
+				line("return f.PackCell(%q,[2]values.Value{", n.name)
+				for _, k := range n.fields {
+					line("write%s(f,x.%s),", ids[k.t], k.name)
+				}
+				line("})")
+			} else {
+				line("v:=values.Value{P:f.New(%d)};store%s(f,v,x);return v", n.shape.Cells, i)
+			}
 		case nodePointer:
-			line("if x==nil{return values.Value{}};if f!=nil {if p:=f.Origin(x);p!=nil{return values.Value{P:p}}};return values.Value{R:values.NativeAddress,P:unsafe.Pointer(x)}")
+			line("if x==nil{return values.Value{}};return values.Value{R:values.NativeAddress,P:unsafe.Pointer(x)}")
 		case nodeInterface:
-			line("return f.EncodeInterface(x)")
+			if n.imported != nil {
+				line("return f.EncodeTypedInterface(%q,x)", n.name)
+			} else {
+				line("return f.EncodeInterface(x)")
+			}
 		case nodeString:
 			line("return f.String(string(x))")
 		default:
 			line("return %s", scalarWrite(nativeKind(n), "x"))
 		}
 		line("}")
-		if n.kind == nodeStruct {
+		if n.kind == nodeStruct && n.shape.CellStruct == nil {
 			line("func store%s(f *evmbind.Frame,v values.Value,x %s){", i, typ(n))
+			if len(n.omittedFields) > 0 {
+				line("if err:=f.ChargeAllocation(uint64(unsafe.Sizeof(x)));err!=nil{panic(err)};snapshot:=x;*(*values.Value)(values.CellAt(v.P,%d))=values.Value{P:unsafe.Pointer(&snapshot)}", n.shape.Cells-1)
+			}
 			for _, k := range n.fields {
-				if k.t.kind == nodeStruct {
+				if k.t.kind == nodeStruct && k.t.shape.CellStruct == nil {
 					line("store%s(f,values.Value{P:values.CellAt(v.P,%d)},x.%s)", ids[k.t], k.offset, k.name)
+				} else if k.t.kind == nodeRecord && k.t.shape.Aggregate() {
+					line("evmbind.StoreModelValue(f,%q,values.CellAt(v.P,%d),x.%s)", k.t.name, k.offset, k.name)
 				} else {
 					line("*(*values.Value)(values.CellAt(v.P,%d))=write%s(f,x.%s)", k.offset, ids[k.t], k.name)
 				}
@@ -169,7 +366,7 @@ func Generate(path, nativeImport, outputPackage string, files fs.FS) ([]byte, er
 		}
 		line("},")
 	}
-	if hasAPI {
+	if hasNamed {
 		line("Types:map[string]reflect.Type{")
 		for _, n := range ns {
 			if n.named {
@@ -181,7 +378,9 @@ func Generate(path, nativeImport, outputPackage string, files fs.FS) ([]byte, er
 	line("Calls:map[string]evmbind.Wrapper{")
 	ops := append([]*operation{}, s.ops...)
 	for _, n := range ns {
-		ops = append(ops, n.methods...)
+		if n.imported == nil {
+			ops = append(ops, n.methods...)
+		}
 	}
 	for _, op := range ops {
 		line("%q:func(f *evmbind.Frame){", op.key)
@@ -192,14 +391,24 @@ func Generate(path, nativeImport, outputPackage string, files fs.FS) ([]byte, er
 			if op.recv != nil {
 				idx++
 			}
-			args = append(args, fmt.Sprintf("read%s(f,f.Argument(%d))", ids[n], idx))
+			if n.kind == nodeNativeFunction {
+				args = append(args, fmt.Sprintf("f.DecodeNativeCallback(%q,f.Argument(%d)).(%s)", n.name, idx, typ(n)))
+			} else {
+				args = append(args, fmt.Sprintf("read%s(f,f.Argument(%d))", ids[n], idx))
+			}
 		}
 		for i, n := range op.outs {
 			results = append(results, typ(n))
 			lhs = append(lhs, fmt.Sprintf("r%d", i))
 		}
+		if op.variadic {
+			params[len(params)-1] = "..." + typ(op.args[len(op.args)-1].elem)
+			args[len(args)-1] += "..."
+		}
 		var recv string
-		if op.recv == nil {
+		if op.packageFunction {
+			recv = fmt.Sprintf("f.Host.(func(%s)(%s))", strings.Join(params, ","), strings.Join(results, ","))
+		} else if op.recv == nil {
 			params = append([]string{"*evm.Call"}, params...)
 			args = append([]string{"f.Call"}, args...)
 			recv = fmt.Sprintf("f.Host.(interface{%s(%s)(%s)})", op.name, strings.Join(params, ","), strings.Join(results, ","))
@@ -208,7 +417,11 @@ func Generate(path, nativeImport, outputPackage string, files fs.FS) ([]byte, er
 		} else {
 			recv = fmt.Sprintf("read%s(f,f.Argument(0))", ids[op.recv])
 		}
-		writeInvocation(line, recv+"."+op.name, args, lhs)
+		target := recv
+		if !op.packageFunction {
+			target += "." + op.name
+		}
+		writeInvocation(line, target, args, lhs)
 		for i, n := range op.outs {
 			line("f.SetResult(%d,write%s(f,r%d))", i, ids[n], i)
 		}
@@ -224,7 +437,7 @@ func Generate(path, nativeImport, outputPackage string, files fs.FS) ([]byte, er
 		}
 	}
 	line("}}")
-	return format.Source(b.Bytes())
+	return imports.Process("bindings_gen.go", b.Bytes(), &imports.Options{FormatOnly: true, Comments: true, TabIndent: true, TabWidth: 8})
 }
 func Field(v values.Value, offset uint64, aggregate bool) values.Value {
 	p := values.CellAt(v.P, offset)
@@ -238,7 +451,20 @@ func Field(v values.Value, offset uint64, aggregate bool) values.Value {
 }
 
 func nativeKind(n *node) reflect.Kind {
-	switch n.shape.Kind {
+	if n.kind == nodeTimestamp {
+		return reflect.Struct
+	}
+	if n.kind == nodeRecord && n.nativeLayout != nil {
+		return n.native.Kind()
+	}
+
+	if n.kind == nodeNativeFunction {
+		return reflect.Func
+	}
+	if n.kind == nodeRetainedFunction {
+		return reflect.Pointer
+	}
+	switch n.shape.LogicalKind() {
 	case values.BoolKind:
 		return reflect.Bool
 	case values.IntKind:

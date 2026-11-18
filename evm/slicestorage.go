@@ -117,3 +117,71 @@ func (st sliceStorage) store(p unsafe.Pointer, v values.Value) {
 		*(*uint64)(p) = v.R
 	}
 }
+
+// collectionStorage selects the backing layout of a declared slice. Native
+// slices retain Go element storage, while ordinary guest slices retain cells.
+type collectionStorage struct {
+	elem *values.Shape
+	sliceStorage
+	native *values.NativeSliceLayout
+}
+
+func collectionStorageFor(s *values.Shape, packed bool) collectionStorage {
+	st := collectionStorage{sliceStorage: storageFor(s.Elem, packed), elem: s.Elem}
+	if s.Native != nil {
+		if s.Kind == values.SliceKind {
+			st.native = s.Native.Slice
+		}
+		if s.Kind == values.ArrayKind {
+			st.native = s.Native.Array
+		}
+	}
+	return st
+}
+func (st collectionStorage) allocate(n, cells uint64, used *allocationUsage, l Limits) (unsafe.Pointer, error) {
+	if st.native == nil {
+		return st.sliceStorage.allocate(n, cells, used, l)
+	}
+	if n > math.MaxUint32 || st.native.ElementSize != 0 && n > math.MaxInt/st.native.ElementSize {
+		return nil, ErrAllocation
+	}
+	if err := charge(max(n, 1)*st.native.ElementSize, used, l); err != nil {
+		return nil, err
+	}
+	return st.native.Make(uint32(n)), nil
+}
+func (st collectionStorage) at(p unsafe.Pointer, i, cells uint64) unsafe.Pointer {
+	if st.native != nil {
+		return unsafe.Add(p, i*st.native.ElementSize)
+	}
+	return st.sliceStorage.at(p, i, cells)
+}
+func (st collectionStorage) copy(dst, src unsafe.Pointer, n, cells uint64) {
+	if st.native != nil {
+		st.native.Copy(dst, src, uint32(n))
+		return
+	}
+	st.sliceStorage.copy(dst, src, n, cells)
+}
+func (st collectionStorage) clear(p unsafe.Pointer, n, cells uint64) {
+	if st.native != nil {
+		st.native.Clear(p, uint32(n))
+		return
+	}
+	st.sliceStorage.clear(p, n, cells)
+}
+
+// Scalar conversions use the declared native width, never the cell stride.
+func (st collectionStorage) scalarLoad(p unsafe.Pointer) values.Value {
+	if st.native != nil {
+		return st.elem.Native.Load(p)
+	}
+	return st.elem.Stored(p)
+}
+func (st collectionStorage) scalarStore(p unsafe.Pointer, v values.Value) {
+	if st.native != nil {
+		st.elem.Native.Store(p, v)
+	} else {
+		st.elem.Store(p, v)
+	}
+}

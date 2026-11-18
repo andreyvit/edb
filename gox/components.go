@@ -30,6 +30,9 @@ func (c *compiler) components() (bool, error) {
 				}
 			}
 			if component {
+				if _, assignment := stmt.(*ast.AssignStmt); assignment && !m.selfClosing {
+					return c.error(stmt.Pos(), "assigned XML calls must be self-closing")
+				}
 				end := i
 				var children []ast.Stmt
 				if !m.void {
@@ -55,10 +58,37 @@ func (c *compiler) components() (bool, error) {
 				}
 				args := call.Args[1:]
 				props := map[string]ast.Expr{}
+				var mapInputs []componentMapInput
 				for _, a := range m.attrs {
 					e, err := componentAttribute(a, args)
 					if err != nil {
 						return c.error(stmt.Pos(), err.Error())
+					}
+					if target, key, ok := strings.Cut(a.name, ":"); ok {
+						var keys []ast.Expr
+						static := key
+						if a.keyArg != 0 {
+							static = strings.TrimSuffix(static, ":")
+						}
+						if static != "" {
+							for _, part := range strings.Split(static, ":") {
+								if part == "" {
+									return c.error(stmt.Pos(), "empty map input path segment; quote keys containing colons")
+								}
+								keys = append(keys, &ast.BasicLit{Kind: token.STRING, Value: quote(part)})
+							}
+						}
+						if a.keyArg != 0 {
+							keys = append(keys, unwrap(args[a.keyArg-1]))
+						}
+						if len(keys) == 0 {
+							return c.error(stmt.Pos(), "empty map input name")
+						}
+						mapInputs = append(mapInputs, componentMapInput{target: target, keys: keys, value: e})
+						continue
+					}
+					if _, exists := props[a.name]; exists {
+						return c.error(stmt.Pos(), "duplicate component input "+a.name)
 					}
 					props[a.name] = e
 				}
@@ -118,6 +148,24 @@ func (c *compiler) components() (bool, error) {
 						return c.error(stmt.Pos(), "duplicate component input "+name)
 					}
 				}
+				if err := c.componentConventions(m.name, sig, props, mapInputs, stmt.Pos()); err != nil {
+					return err
+				}
+				overrides, err := c.importedArgDirectives(m.name, sig)
+				if err != nil {
+					return err
+				}
+				for key := range props {
+					found := false
+					for i := 0; i < sig.Params().Len(); i++ {
+						if sig.Params().At(i).Name() == key {
+							found = true
+						}
+					}
+					if !found {
+						return c.error(stmt.Pos(), "unknown component input "+key)
+					}
+				}
 				var actual []ast.Expr
 				used := map[string]bool{}
 				for p := 0; p < sig.Params().Len(); p++ {
@@ -133,7 +181,12 @@ func (c *compiler) components() (bool, error) {
 						if !ok {
 							return c.error(stmt.Pos(), "slot "+key+" is not a function")
 						}
-						expr, err := parser.ParseExpr(types.TypeString(ft, func(p *types.Package) string { return p.Name() }))
+						expr, err := parser.ParseExpr(types.TypeString(ft, func(p *types.Package) string {
+							if p == c.pkg {
+								return ""
+							}
+							return p.Name()
+						}))
 						if err != nil {
 							return err
 						}
@@ -157,11 +210,11 @@ func (c *compiler) components() (bool, error) {
 						actual = append(actual, fn)
 						continue
 					}
-					if types.TypeString(param.Type(), func(p *types.Package) string { return p.Name() }) == "*gox.Builder" {
-						actual = append(actual, ast.NewIdent(c.builderAt(stmt.Pos())))
-						continue
+					value := c.implicitValue(param, overrides[key], stmt.Pos())
+					if value == nil {
+						return c.error(stmt.Pos(), "missing required component input "+key)
 					}
-					actual = append(actual, &ast.Ident{Name: key, NamePos: stmt.Pos()})
+					actual = append(actual, value)
 				}
 				for key := range props {
 					if !used[key] {
@@ -174,11 +227,17 @@ func (c *compiler) components() (bool, error) {
 					}
 				}
 				invocation := &ast.CallExpr{Fun: target, Args: actual, Lparen: call.Pos()}
+				invocation = c.captureAmbientCall(invocation, sig, stmt.Pos())
 				if c.componentCalls == nil {
 					c.componentCalls = map[*ast.CallExpr]bool{}
 				}
 				c.componentCalls[invocation] = true
-				result = append(result, &ast.ExprStmt{X: invocation})
+				if assignment, ok := stmt.(*ast.AssignStmt); ok {
+					assignment.Rhs[0] = invocation
+					result = append(result, assignment)
+				} else {
+					result = append(result, &ast.ExprStmt{X: invocation})
+				}
 				i = end
 				changed = true
 				continue
@@ -186,6 +245,24 @@ func (c *compiler) components() (bool, error) {
 			var err error
 			ast.Inspect(stmt, func(n ast.Node) bool {
 				if err != nil {
+					return false
+				}
+				switch n := n.(type) {
+				case *ast.IfStmt:
+					if n.Init != nil {
+						init := &ast.BlockStmt{List: []ast.Stmt{n.Init}}
+						err = expand(init)
+						n.Init = init.List[0]
+					}
+				case *ast.CaseClause:
+					body := &ast.BlockStmt{List: n.Body}
+					err = expand(body)
+					n.Body = body.List
+					return false
+				case *ast.CommClause:
+					body := &ast.BlockStmt{List: n.Body}
+					err = expand(body)
+					n.Body = body.List
 					return false
 				}
 				if b, ok := n.(*ast.BlockStmt); ok {
@@ -242,11 +319,7 @@ func (c *compiler) resolveComponent(name string, pos token.Pos) (ast.Expr, *type
 	return expr, sig, component
 }
 func (c *compiler) statementMarkup(stmt ast.Stmt) (markup, *ast.CallExpr, bool) {
-	e, ok := stmt.(*ast.ExprStmt)
-	if !ok {
-		return markup{}, nil, false
-	}
-	call, ok := e.X.(*ast.CallExpr)
+	call, ok := statementCall(stmt)
 	if !ok {
 		return markup{}, nil, false
 	}
@@ -289,4 +362,19 @@ func componentAttribute(a attribute, args []ast.Expr) (ast.Expr, error) {
 		return nil, fmt.Errorf("empty attribute expression")
 	}
 	return expr, nil
+}
+
+// statementCall also recognizes a single XML call used as an assignment RHS.
+func statementCall(n ast.Node) (*ast.CallExpr, bool) {
+	var expr ast.Expr
+	switch n := n.(type) {
+	case *ast.ExprStmt:
+		expr = n.X
+	case *ast.AssignStmt:
+		if len(n.Rhs) == 1 {
+			expr = n.Rhs[0]
+		}
+	}
+	call, ok := expr.(*ast.CallExpr)
+	return call, ok
 }

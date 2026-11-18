@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"math"
+	"reflect"
 	"slices"
 	"strconv"
 	"strings"
@@ -27,6 +28,14 @@ func standardComparable(c *Call) error {
 	id := c.program.typeShapes.Index(v)
 	if id >= uint64(len(c.program.types)) {
 		return ErrFunction
+	}
+	if id != 0 && c.program.types[id].shape.Kind == values.NativeValueKind {
+		_, value, err := c.program.typeShapes.Unpack(v)
+		if err != nil {
+			return err
+		}
+		c.result(0, values.Bool(value.NativeComparable()))
+		return nil
 	}
 	c.result(0, values.Bool(c.program.typeShapes.Comparable(id)))
 	return nil
@@ -77,7 +86,7 @@ func standardFormat(c *Call) error {
 			return nil
 		}
 		n := uint64(0)
-		switch shape.Kind {
+		switch shape.LogicalKind() {
 		case values.ArrayKind:
 			n = shape.Len
 		case values.StructKind:
@@ -85,10 +94,14 @@ func standardFormat(c *Call) error {
 		case values.SliceKind:
 			n = uint64(v.SliceLen())
 		case values.MapKind:
-			n = uint64((*values.Map)(v.P).Len())
+			n = uint64(mapLength(shape, v))
 		}
-		c.result(0, values.Uint(uint64(shape.Kind)))
-		c.result(1, values.String(goTypeName(shape)))
+		c.result(0, values.Uint(uint64(shape.LogicalKind())))
+		if shape.Kind == values.NativeValueKind {
+			c.result(1, values.String(fmt.Sprintf("%T", v.AsNativeValue())))
+		} else {
+			c.result(1, values.String(goTypeName(shape)))
+		}
 		c.result(2, values.Uint(n))
 		c.result(3, values.Bool(nilValue(shape, v)))
 		return nil
@@ -108,8 +121,20 @@ func standardFormat(c *Call) error {
 	return fmt.Errorf("unknown fmt primitive")
 }
 func nilValue(s *values.Shape, v values.Value) bool {
-	switch s.Kind {
-	case values.PointerKind, values.TypedPairKind, values.MapKind, values.SliceKind:
+	switch s.LogicalKind() {
+	case values.NativeValueKind:
+		x := reflect.ValueOf(v.AsNativeValue())
+		if !x.IsValid() {
+			return true
+		}
+		switch x.Kind() {
+		case reflect.Pointer, reflect.Map, reflect.Slice, reflect.Func, reflect.Chan, reflect.UnsafePointer:
+			return x.IsNil()
+		}
+		return false
+	case values.SliceKind:
+		return v.SliceData() == nil
+	case values.PointerKind, values.TypedPairKind, values.MapKind:
 		return v.P == nil
 	case values.FunctionKind:
 		return v.R == 0
@@ -139,7 +164,7 @@ func (c *Call) formatScalar(s *values.Shape, v values.Value) error {
 	content := verb != 'T' && !(verb == 'p' && s != nil && s.Kind == values.SliceKind)
 	var arg any
 	if s != nil && verb != 'T' {
-		switch s.Kind {
+		switch s.LogicalKind() {
 		case values.BoolKind:
 			arg = v.R != 0
 		case values.IntKind:
@@ -180,6 +205,8 @@ func (c *Call) formatScalar(s *values.Shape, v values.Value) error {
 			} else {
 				arg = v.AsFloat()
 			}
+		case values.NativeValueKind:
+			arg = v.AsNativeValue()
 		case values.TimestampKind:
 			arg = v.AsTime()
 		case values.StringKind:
@@ -213,7 +240,11 @@ func (c *Call) formatScalar(s *values.Shape, v values.Value) error {
 				}
 				data := make([]byte, v.SliceLen())
 				for i := range data {
-					data[i] = byte(s.Elem.Stored(values.CellAt(v.P, uint64(i)*s.Elem.Cells)).R)
+					child, err := c.collectionElement(s, v, uint64(i))
+					if err != nil {
+						return err
+					}
+					data[i] = byte(child.R)
 				}
 				arg = data
 			} else {
@@ -271,7 +302,7 @@ func (c *Call) formatScalar(s *values.Shape, v values.Value) error {
 	}
 
 	if diagnostic && verb == 'v' && s != nil {
-		switch s.Kind {
+		switch s.LogicalKind() {
 		case values.BoolKind:
 			verb = 't'
 		case values.IntKind, values.UintKind:
@@ -296,6 +327,9 @@ func (c *Call) formatScalar(s *values.Shape, v values.Value) error {
 		typename := "<nil>"
 		if s != nil {
 			typename = goTypeName(s)
+			if s.Kind == values.NativeValueKind {
+				typename = fmt.Sprintf("%T", v.AsNativeValue())
+			}
 		}
 		text = render('s', typename)
 	} else if s != nil && verb == 'v' && strings.Contains(flags, "#") && (s.Kind == values.PointerKind || s.Kind == values.TypedPairKind || s.Kind == values.FunctionKind || s.Kind == values.MapKind) {
@@ -337,7 +371,7 @@ func (c *Call) packInterface(s *values.Shape, v values.Value) (values.Value, err
 func (c *Call) formatChildren(s *values.Shape, v values.Value) error {
 	n := uint64(0)
 	if s != nil {
-		switch s.Kind {
+		switch s.LogicalKind() {
 		case values.StructKind:
 			n = uint64(len(s.Fields))
 		case values.ArrayKind:
@@ -345,9 +379,9 @@ func (c *Call) formatChildren(s *values.Shape, v values.Value) error {
 		case values.SliceKind:
 			n = uint64(v.SliceLen())
 		case values.MapKind:
-			n = uint64((*values.Map)(v.P).Len()) * 2
+			n = uint64(mapLength(s, v)) * 2
 		case values.PointerKind:
-			if v.P != nil && (s.Elem.Kind == values.StructKind || s.Elem.Kind == values.ArrayKind || s.Elem.Kind == values.SliceKind || s.Elem.Kind == values.MapKind) {
+			if v.P != nil && (s.Elem.LogicalKind() == values.StructKind || s.Elem.Kind == values.ArrayKind || s.Elem.Kind == values.SliceKind || s.Elem.Kind == values.MapKind) {
 				n = 1
 			}
 		}
@@ -375,11 +409,11 @@ func (c *Call) formatChildren(s *values.Shape, v values.Value) error {
 		return err
 	}
 	if n > 0 {
-		switch s.Kind {
+		switch s.LogicalKind() {
 		case values.StructKind:
 			for i := range s.Fields {
 				f := &s.Fields[i]
-				if err := set(i, f.Shape, f.Shape.Stored(values.CellAt(v.P, f.Offset))); err != nil {
+				if err := set(i, f.Shape, s.FieldValue(v, i)); err != nil {
 					return err
 				}
 				names[i] = values.String(f.Name)
@@ -388,7 +422,11 @@ func (c *Call) formatChildren(s *values.Shape, v values.Value) error {
 			}
 		case values.ArrayKind, values.SliceKind:
 			for i := range data {
-				if err := set(i, s.Elem, s.Elem.Stored(values.CellAt(v.P, uint64(i)*s.Elem.Cells))); err != nil {
+				child, err := c.collectionElement(s, v, uint64(i))
+				if err != nil {
+					return err
+				}
+				if err := set(i, s.Elem, child); err != nil {
 					return err
 				}
 			}
@@ -396,7 +434,13 @@ func (c *Call) formatChildren(s *values.Shape, v values.Value) error {
 			var child values.Value
 			if v.R == values.NativeAddress {
 				var err error
-				child, err = loadNative(s.Elem, v.P, &c.budget.allocated, c.budget.limits)
+				child, err = loadNative(c, s.Elem, v.P, &c.budget.allocated, c.budget.limits)
+				if err != nil {
+					return err
+				}
+			} else if physical := c.program.nativeViewAddressShape(v.R); physical != nil {
+				var err error
+				child, err = loadNative(c, physical, v.P, &c.budget.allocated, c.budget.limits)
 				if err != nil {
 					return err
 				}
@@ -409,12 +453,9 @@ func (c *Call) formatChildren(s *values.Shape, v values.Value) error {
 				return err
 			}
 		case values.MapKind:
-			m := (*values.Map)(v.P)
-			entries := make([]*values.MapEntry, 0, m.Len())
-			for _, e := range m.Entries() {
-				if e.Live {
-					entries = append(entries, e)
-				}
+			entries, err := c.mapEntries(s, v)
+			if err != nil {
+				return err
 			}
 			var sortErr error
 			comparisons := 0
@@ -452,7 +493,7 @@ func (c *Call) formatChildren(s *values.Shape, v values.Value) error {
 	return c.sliceResult(2, allowed)
 }
 func compareFormatKey(ctx context.Context, s *values.Shape, a, b values.Value, ts *values.TypeTable) (int, error) {
-	switch s.Kind {
+	switch s.LogicalKind() {
 	case values.IntKind:
 		return cmp.Compare(int64(a.R), int64(b.R)), nil
 	case values.FloatKind:
@@ -514,7 +555,7 @@ func compareFormatKey(ctx context.Context, s *values.Shape, a, b values.Value, t
 	case values.StructKind:
 		for i := range s.Fields {
 			f := &s.Fields[i]
-			n, err := compareFormatKey(ctx, f.Shape, f.Shape.Stored(values.CellAt(a.P, f.Offset)), f.Shape.Stored(values.CellAt(b.P, f.Offset)), ts)
+			n, err := compareFormatKey(ctx, f.Shape, s.FieldValue(a, i), s.FieldValue(b, i), ts)
 			if err != nil || n != 0 {
 				return n, err
 			}
@@ -569,7 +610,7 @@ func standardPrint(c *Call) error {
 		if s == nil {
 			part = "<nil>"
 		} else {
-			switch s.Kind {
+			switch s.LogicalKind() {
 			case values.StringKind:
 				part = v.AsString()
 			case values.IntKind:
@@ -585,7 +626,11 @@ func standardPrint(c *Call) error {
 				}
 				part = strconv.FormatFloat(x, 'g', -1, int(s.Bits))
 			default:
-				part = fmt.Sprintf("%p", v.P)
+				if s.Kind == values.SliceKind {
+					part = fmt.Sprintf("%p", v.SliceData())
+				} else {
+					part = fmt.Sprintf("%p", v.P)
+				}
 			}
 		}
 		if uint64(text.Len())+uint64(len(part))+newlineBytes > c.budget.limits.OutputBytes {

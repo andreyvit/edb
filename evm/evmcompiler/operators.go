@@ -208,7 +208,7 @@ func (f *lowerer) compare(dst, x, y vreg, t types.Type, op token.Token) {
 func (f *lowerer) unary(i *ssa.UnOp) {
 	dst, x := f.regs[i][0], f.regs[i.X][0]
 	if i.Op == token.MUL {
-		if f.isReadRecord(x.typ) {
+		if f.c.env.recordOwners[x.typ] != "" {
 			f.extended(evm.ExtendedRecordCopy, f.shape(i.Type()), []vreg{x}, []vreg{dst}, 0, 0, nil)
 			return
 		}

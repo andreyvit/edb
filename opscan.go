@@ -3,6 +3,7 @@ package edb
 import (
 	"bytes"
 	"fmt"
+	"github.com/andreyvit/edb/kvo"
 	"log"
 	"log/slog"
 	"reflect"
@@ -437,6 +438,8 @@ type RawCursor interface {
 	Row() (any, ValueMeta)
 	TryRow() (any, ValueMeta, error)
 	RawRow() []byte
+	Record() kvo.Record
+	TryRecord() (kvo.Record, ValueMeta, error)
 	ValueMemento() []byte
 }
 

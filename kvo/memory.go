@@ -242,6 +242,9 @@ func (m *memoryObject) empty() bool {
 	return len(m.unknown) == 0
 }
 func (m *memoryObject) set(path []row2.Step, x values.Value, enc row2.Encoding) {
+	if enc == row2.Timestamp && x.P != nil && x.R != 12 {
+		x = values.Time(x.AsTime())
+	}
 	if !m.raw.Missing() {
 		e := row2.Edit(m.raw)
 		e.Set(path, x, enc)
@@ -254,7 +257,10 @@ func (m *memoryObject) set(path []row2.Step, x values.Value, enc row2.Encoding) 
 		panic("record: editing unknown properties requires an explicitly typed raw editor")
 	}
 	if len(path) == 1 {
-		if enc == row2.Timestamp && x.P != nil {
+		if f.encoding == row2.Timestamp && x.P != nil && x.R != 12 {
+			x = values.Time(x.AsTime())
+		}
+		if f.encoding == row2.Timestamp && x.P != nil {
 			x = values.Bytes(bytes.Clone(x.AsBytes()))
 		}
 		next := memoryField{key: f.key, encoding: f.encoding, present: x.R != 0 || step.Options&row2.Present != 0, value: x}

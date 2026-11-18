@@ -156,6 +156,14 @@ type ListAccess struct {
 }
 
 func (a *ListAccess) Get(r Record) ListCell { return a.access.wrap(r.ListValue(a.code)) }
+
+// Records views an object list without serialization, preserving missing elements.
+func (a *ListAccess) Records(r Record) RecordList {
+	if a.access.entity == nil {
+		panic("record: object list required")
+	}
+	return RecordList{a.Get(r)}
+}
 func newListAccess(code uint64, typ *ListType) *ListAccess {
 	entity, _ := typ.ItemType().(*EntityType)
 	return &ListAccess{code, newCollectionAccess(nil, entity, typ.ItemType())}

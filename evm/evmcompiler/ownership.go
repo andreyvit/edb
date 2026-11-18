@@ -37,8 +37,8 @@ func (f *lowerer) ownershipBinding(call *ssa.CallCommon) *evm.ExternalFunction {
 	if forwarded := f.forwardedHost(fn); forwarded != nil {
 		fn = forwarded
 	}
-	obj, _ := fn.Object().(*types.Func)
-	return f.c.env.natives[obj].function
+	binding, _, _ := f.c.nativeBindingFor(fn)
+	return binding.function
 }
 func (f *lowerer) ownershipType(v ssa.Value) *values.Type {
 	if v == nil {

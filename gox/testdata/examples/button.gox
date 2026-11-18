@@ -1,3 +1,5 @@
+package plugin
+
 func Button(
     b *gox.Builder,
     page string,
@@ -6,7 +8,7 @@ func Button(
     after func(),
 ) {
     <button title={page} aria-label={label}>
-        class("button px-4 py-2")
+        b.Class("button px-4 py-2")
         body()
         after()
     </button>

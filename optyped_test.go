@@ -1,6 +1,7 @@
 package edb
 
 import (
+	"errors"
 	"fmt"
 	"reflect"
 	"strings"
@@ -208,6 +209,57 @@ func TestOrdinaryAndCheckedRecordWrites(t *testing.T) {
 				}
 				if table.Get(tx, key).Get(name) != "second" {
 					t.Fatal("committed value")
+				}
+			})
+		})
+	}
+}
+
+func TestTypedSavePreparation(t *testing.T) {
+	for _, format := range []StorageFormat{MessagePack, Fast2, Compact2} {
+		t.Run(format.String(), func(t *testing.T) {
+			db, rows, _, _ := typedTestTable[string](t, format)
+			table := rows.Records()
+			var retained *RecordEdit
+			var closed *Tx
+			calls := 0
+			prepare := func(e *kvo.Editor) error {
+				calls++
+				e.SetValue(1, values.String("prepared"))
+				return nil
+			}
+			db.Write(TxMetadata{}, func(tx *Tx) {
+				closed = tx
+				retained = table.New(tx, "a")
+				if !table.SaveWith(tx, retained, prepare) || table.SaveWith(tx, retained, prepare) {
+					t.Fatal("save modification result")
+				}
+				if table.Get(tx, "a").GetValue(1).AsString() != "prepared" || calls != 2 {
+					t.Fatal("preparation not applied")
+				}
+				failure := errors.New("prepare failed")
+				if _, err := table.TrySaveWith(tx, retained, func(*kvo.Editor) error { return failure }); err != failure {
+					t.Fatal("lost prepare error", err)
+				}
+				if table.Get(tx, "a").GetValue(1).AsString() != "prepared" {
+					t.Fatal("failed preparation changed storage")
+				}
+				stale := table.Edit(tx, "a")
+				retained.Editor().SetValue(1, values.String("newer"))
+				table.Save(tx, retained)
+				if _, err := table.TrySaveWith(tx, stale, prepare); err == nil || calls != 2 {
+					t.Fatal("prepared stale edit", err, calls)
+				}
+				if _, err := table.TrySaveWith(tx, nil, prepare); err == nil || calls != 2 {
+					t.Fatal("prepared nil edit", err, calls)
+				}
+			})
+			if _, err := table.TrySaveWith(closed, retained, prepare); err == nil || calls != 2 {
+				t.Fatal("prepared closed edit", err, calls)
+			}
+			db.Write(TxMetadata{}, func(tx *Tx) {
+				if _, err := table.TrySaveWith(tx, retained, prepare); err == nil || calls != 2 {
+					t.Fatal("prepared foreign transaction edit", err, calls)
 				}
 			})
 		})

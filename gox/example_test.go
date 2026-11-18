@@ -12,7 +12,8 @@ import (
 )
 
 func ExampleCompile() {
-	tmpl, err := gox.Compile("greeting.gox", `func Greeting(b *gox.Builder, name string) {
+	tmpl, err := gox.Compile("greeting.gox", `package plugin
+func Greeting(b *gox.Builder, name string) {
     <p>
         "Hello, "
         name

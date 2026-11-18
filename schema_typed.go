@@ -68,9 +68,7 @@ func (t RowTable[Row, Key]) bindIndex[IndexKey any](idx *IndexDef) rowIndex[Row,
 }
 
 func bindTypedIndex[IndexKey, Key any](t typedTable[Key], idx *IndexDef) typedIndex[IndexKey, Key] {
-	if idx.table != t.tableDef {
-		panic(fmt.Errorf("%s: index %s belongs to another table", t.tableDef.name, idx.name))
-	}
+	checkTableIndex(t.tableDef, idx)
 	if key := reflect.TypeFor[IndexKey](); key != idx.keyType() {
 		panic(fmt.Errorf("%s: index key type is %v, got %v", idx.FullName(), idx.keyType(), key))
 	}
@@ -85,4 +83,10 @@ func (i recordIndex[IndexKey, Key]) Rows[Row any]() rowIndex[Row, IndexKey, Key]
 }
 func (i rowIndex[Row, IndexKey, Key]) Records() recordIndex[IndexKey, Key] {
 	return i.Table().Typed[Key]().bindIndex[IndexKey](i.index)
+}
+
+func checkTableIndex(table *TableDef, idx *IndexDef) {
+	if idx.table != table {
+		panic(fmt.Errorf("%s: index %s belongs to another table", table.name, idx.name))
+	}
 }

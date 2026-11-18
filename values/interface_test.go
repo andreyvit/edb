@@ -66,3 +66,105 @@ func TestInterfaceHeaderBounds(t *testing.T) {
 		}
 	}
 }
+
+func TestNativePointerInterface(t *testing.T) {
+	pointer := &Shape{Type: NewType("*Native", Pair), Kind: PointerKind, Cells: 1}
+	other := &Shape{Type: NewType("*Other", Pair), Kind: PointerKind, Cells: 1}
+	text := &Shape{Type: StringType, Kind: StringKind, Cells: 1}
+	ts := NewTypeTable([]DynamicType{{}, {Shape: pointer, Comparable: true}, {Shape: other, Comparable: true}, {Shape: text, Comparable: true}})
+	iface := &Shape{Type: AnyType, Kind: InterfaceKind, Cells: 1}
+	object := new(int)
+	*object = 42
+	for _, p := range []unsafe.Pointer{unsafe.Pointer(object), nil} {
+		original := Value{R: NativeAddress, P: p}
+		encoded, ok := ts.Inline(1, original)
+		if !ok {
+			t.Fatal("native pointer requires boxing")
+		}
+		shape, decoded, err := ts.Unpack(encoded)
+		if err != nil || shape != pointer || decoded != original || ts.Index(encoded) != 1 {
+			t.Fatal("native pointer round trip", decoded, err)
+		}
+		boxed := Value{R: 1, P: unsafe.Pointer(&original)}
+		if equal, err := iface.Equal(encoded, boxed, ts); err != nil || !equal {
+			t.Fatal("boxed equality", equal, err)
+		}
+		a, err := iface.Hash(encoded, ts)
+		if err != nil {
+			t.Fatal(err)
+		}
+		b, err := iface.Hash(boxed, ts)
+		if err != nil || a != b {
+			t.Fatal("boxed hash", a, b, err)
+		}
+		second, ok := ts.Inline(2, original)
+		if !ok {
+			t.Fatal("second type requires boxing")
+		}
+		if equal, err := iface.Equal(encoded, second, ts); err != nil || equal {
+			t.Fatal("different types compare equal", err)
+		}
+		if equal, err := iface.Equal(encoded, Value{}, ts); err != nil || equal {
+			t.Fatal("typed pointer equals nil interface", err)
+		}
+		if p == nil {
+			nilPayload := Value{}
+			boxedNil := Value{R: 1, P: unsafe.Pointer(&nilPayload)}
+			if equal, err := iface.Equal(encoded, boxedNil, ts); err != nil || !equal {
+				t.Fatal("typed nil equality", err)
+			}
+			h, err := iface.Hash(boxedNil, ts)
+			if err != nil || h != a {
+				t.Fatal("typed nil hash", err)
+			}
+		}
+	}
+	for _, flags := range []uint64{0, 2} {
+		if _, ok := ts.Inline(1, Value{R: flags, P: unsafe.Pointer(object)}); ok {
+			t.Fatal("unsupported pointer representation inlined")
+		}
+	}
+	for _, id := range []uint64{0, 3, 99} {
+		if _, _, err := ts.Unpack(Value{R: uint64(2)<<60 | id, P: unsafe.Pointer(object)}); err == nil {
+			t.Fatal("invalid native pointer header accepted", id)
+		}
+	}
+	if n := testing.AllocsPerRun(1000, func() {
+		v, ok := ts.Inline(1, Value{R: NativeAddress, P: unsafe.Pointer(object)})
+		if !ok {
+			t.Fatal("boxing")
+		}
+		if _, _, err := ts.Unpack(v); err != nil {
+			t.Fatal(err)
+		}
+	}); n != 0 {
+		t.Fatalf("native pointer interface allocates: %g", n)
+	}
+}
+
+func TestNativeSliceViewInterface(t *testing.T) {
+	shape := &Shape{Type: NewType("[]row", Pair), Kind: SliceKind, Cells: 1, Elem: &Shape{Type: NewType("row", Pair), Kind: TypedPairKind, Cells: 1}}
+	types := NewTypeTable([]DynamicType{{}, {Shape: shape}})
+	backing := new(int)
+	for _, size := range []uint32{0, 1, 100, ^uint32(0)} {
+		view := &NativeSliceView{Data: unsafe.Pointer(backing), Length: size, Capacity: ^uint32(0)}
+		v := NativeSliceValue(view)
+		if v.NativeSlice() != view || v.SliceLen() != size || v.SliceCap() != ^uint32(0) {
+			t.Fatal("native slice header lost metadata")
+		}
+		if _, inline := types.Inline(1, v); inline {
+			t.Fatal("compact interface encoding discarded native view marker")
+		}
+		boxed := Value{R: 1, P: unsafe.Pointer(&v)}
+		gotShape, got, err := types.Unpack(boxed)
+		if err != nil || gotShape != shape || got != v || got.NativeSlice() != view {
+			t.Fatalf("native slice round trip: %v %v", got, err)
+		}
+	}
+	for _, size := range []uint32{0, 1, ^uint32(0)} {
+		v := SliceValue(unsafe.Pointer(backing), size, size)
+		if v.NativeSlice() != nil || v.SliceLen() != size || v.SliceCap() != size {
+			t.Fatal("ordinary slice header changed")
+		}
+	}
+}

@@ -175,6 +175,7 @@ type Model struct {
 	schema         *Schema
 	code           uint64
 	name           string
+	rowName        string
 	props          []*PropInstance
 	entityType     *EntityType
 	nativeStructs  map[reflect.Type]*NativeStruct
@@ -246,6 +247,9 @@ func NewModel(schema *Schema, entityType *EntityType, build func(b *ModelBuilder
 
 	return model
 }
+
+// RowName is an optional virtual row type name; it does not change stored identity.
+func (model *Model) RowName() string { return model.rowName }
 
 func (model *Model) Name() string {
 	return model.name
@@ -324,6 +328,9 @@ func isPropSelector(name string) bool {
 type ModelBuilder struct {
 	model *Model
 }
+
+// SetRowName overrides the generated row type name for this model.
+func (b *ModelBuilder) SetRowName(name string) { b.model.rowName = name }
 
 type PropOption interface {
 	markerIsPropOption()

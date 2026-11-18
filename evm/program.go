@@ -3,8 +3,12 @@ package evm
 import (
 	"context"
 	"fmt"
+	"maps"
+	"path"
 	"reflect"
 	"slices"
+	"sync"
+	"sync/atomic"
 	"unsafe"
 
 	"github.com/andreyvit/edb/kvo"
@@ -69,6 +73,13 @@ func ParameterLayout(params []*values.Type, method bool) (Layout, error) {
 	return Layout{Slots: slots, RCount: args.RCount + 1, PCount: args.PCount + 1}, nil
 }
 
+// SourceBranch associates duplicated machine tests with one source condition.
+// PC identifies its canonical instruction; Inverted reverses jump outcomes.
+type SourceBranch struct {
+	PC       int
+	Inverted bool
+}
+
 type Function struct {
 	// OwnershipSites describes compiler-emitted clone locations before linking.
 	OwnershipSites []OwnershipSite
@@ -93,6 +104,7 @@ type Function struct {
 	Positions []SourcePosition
 }
 type Import struct {
+	TypeArgs      []*values.Type
 	Ownership     *OwnershipEffects
 	Receiver      *values.Type
 	Package, Name string
@@ -125,6 +137,8 @@ type Module struct {
 	ExtendedOps  []ExtendedOp
 	Globals      []*values.Shape
 	Init         string
+	// SourceBranches is reporting metadata keyed by function name, then instruction PC.
+	SourceBranches map[string]map[int]SourceBranch
 }
 
 // Call borrows an in-place argument/result window for this native call. Read
@@ -160,10 +174,15 @@ func (f *ExternalFunction) LinkName() string {
 }
 
 type ExternalFunction struct {
-	Ownership *OwnershipEffects
+	// Instantiate binds a generic source declaration for concrete type arguments.
+	// The returned binding must have a concrete signature and no Instantiate hook.
+	Instantiate func([]*values.Type) (ExternalFunction, error)
+	Ownership   *OwnershipEffects
 	// ParamNames preserves declaration names for source frontends such as GoX.
 	ParamNames []string
-	Direct     DirectBinding
+	// Doc preserves declaration comments for source frontends.
+	Doc    string
+	Direct DirectBinding
 	// On exposes a receiver-free operation as pkg.Record.Operation(args).
 	On       *RecordType
 	panics   bool
@@ -175,7 +194,7 @@ type ExternalFunction struct {
 	Call         Native
 }
 
-// SharedType maps a host scalar to a type declared in Package.Source.
+// SharedType maps a host scalar to a type declared in package sources.
 // Its methods are compiled from that same source.
 type SharedType struct {
 	Name   string
@@ -183,10 +202,18 @@ type SharedType struct {
 	Type   *values.Type
 }
 
+// SourceFile is one Go source file in a virtual package. Imports are file-local.
+type SourceFile struct{ Name, Text string }
+
 type Package struct {
-	Source      string
-	SharedTypes []SharedType
-	Records     []*RecordType
+	// StructValues optionally chooses compact storage for source-defined generic
+	// structs. A nil result retains ordinary storage. Callbacks run at compile time.
+	StructValues map[string]func(string, []*values.Shape) *values.CellStruct
+	SourceFiles  []SourceFile
+	Aliases      []TypeAlias
+	Source       string
+	SharedTypes  []SharedType
+	Records      []*RecordType
 	// EntryTypes are native concrete types that may enter in interface arguments to Run.
 	EntryTypes []*values.Type
 	Types      []TypeDecl
@@ -194,6 +221,19 @@ type Package struct {
 	Path       string
 	Functions  []ExternalFunction
 	Constants  []ExternalConstant
+	Values     []ExternalValue
+}
+
+func (p Package) HasSource() bool { return p.Source != "" || len(p.SourceFiles) != 0 }
+
+// Sources returns files in declaration order without sharing the input slice.
+// Source, when set, precedes SourceFiles and is named after the package path.
+func (p Package) Sources() []SourceFile {
+	files := make([]SourceFile, 0, len(p.SourceFiles)+1)
+	if p.Source != "" {
+		files = append(files, SourceFile{Name: path.Base(p.Path) + ".go", Text: p.Source})
+	}
+	return append(files, p.SourceFiles...)
 }
 
 type linkedFunction struct {
@@ -256,32 +296,44 @@ func linkNative(fn ExternalFunction, params, results Layout) linkedNative {
 // outside the execution loop. Independent VMs may share a Program if its native
 // wrappers support concurrent use.
 type Program struct {
-	jsonTypes              JSONTypes
-	runtimeError, panicNil uint64
-	nativeImports          int
-	defers                 []DeferOp
-	methodIDs              map[string]uint32
-	requirements           map[*values.Shape][]methodRequirement
-	shapeByType            map[*values.Type]*values.Shape
-	types                  []linkedDynamicType
-	typeShapes             *values.TypeTable
-	typeIDs                map[*values.Type]uint32
-	invokes                []linkedInvoke
-	functionRefs           []FunctionRef
-	closures               []Closure
-	signatures             []linkedSignature
-	functions              []linkedFunction
-	natives                []linkedNative
-	words                  []uint64
-	strings                []values.Value
-	entries                map[string]int
-	conversions            []Conversion
-	shapes                 []*values.Shape
-	extendedOps            []ExtendedOp
-	recordListSlots        int
-	globals                []*values.Shape
-	init                   int
-	floatLoops             []floatLoop
+	mutableFields           sync.Map // mutableFieldKey -> *values.Shape
+	hostData                any
+	nativeSliceTypes        map[reflect.Type]nativeSliceType
+	nativeSliceLayouts      map[*values.NativeLayout]*NativeSliceDecl
+	nativeSliceLogicalTypes map[nativeSliceLogicalKey]reflect.Type
+	nativeViewMu            sync.Mutex
+	nativeViews             atomic.Pointer[nativeViewTable]
+	nativeCodecs            map[*values.Type]*NativeValueCodec
+	jsonTypes               JSONTypes
+	runtimeError, panicNil  uint64
+	nativeImports           int
+	defers                  []DeferOp
+	methodIDs               map[string]uint32
+	requirements            map[*values.Shape][]methodRequirement
+	shapeByType             map[*values.Type]*values.Shape
+	nativeGoShapes          map[reflect.Type]*values.Shape
+	nativeModels            map[reflect.Type]nativeModelBinding
+	nativeRecordModels      map[*values.Type]*kvo.Model
+	types                   []linkedDynamicType
+	typeShapes              *values.TypeTable
+	typeIDs                 map[*values.Type]uint32
+	invokes                 []linkedInvoke
+	functionRefs            []FunctionRef
+	closures                []Closure
+	signatures              []linkedSignature
+	functions               []linkedFunction
+	natives                 []linkedNative
+	words                   []uint64
+	strings                 []values.Value
+	entries                 map[string]int
+	conversions             []Conversion
+	shapes                  []*values.Shape
+	extendedOps             []ExtendedOp
+	recordListSlots         int
+	globals                 []*values.Shape
+	init                    int
+	floatLoops              []floatLoop
+	sourceBranches          map[string]map[int]SourceBranch
 }
 
 func copySignature(s Signature) Signature {
@@ -291,7 +343,18 @@ func sameSignature(a, b Signature) bool {
 	return slices.Equal(a.Params, b.Params) && slices.Equal(a.Results, b.Results)
 }
 
+// HostData returns the value supplied when linking. EVM does not interpret it.
+// The linker owns this value and must publish any mutable contents safely.
+func (p *Program) HostData() any { return p.hostData }
+
 func Link(m *Module, packages ...Package) (*Program, error) {
+	return LinkWithHostData(m, nil, packages...)
+}
+
+// LinkWithHostData retains host-owned metadata for the lifetime of the linked
+// program. There is no setter; derived runtimes can retain their compiled data
+// without a separate program registry.
+func LinkWithHostData(m *Module, hostData any, packages ...Package) (*Program, error) {
 	packages = append([]Package{TimePackage()}, packages...)
 	if m == nil {
 		return nil, fmt.Errorf("nil module")
@@ -299,7 +362,26 @@ func Link(m *Module, packages ...Package) (*Program, error) {
 	if len(m.Functions) == 0 || uint64(len(m.Functions)) > 1<<32 || uint64(len(m.Imports)) > 1<<32 {
 		return nil, fmt.Errorf("invalid function/import count")
 	}
-	p := &Program{jsonTypes: m.JSONTypes, methodIDs: make(map[string]uint32), requirements: make(map[*values.Shape][]methodRequirement), typeIDs: make(map[*values.Type]uint32), words: slices.Clone(m.Words), entries: make(map[string]int), conversions: slices.Clone(m.Conversions)}
+	p := &Program{hostData: hostData, jsonTypes: m.JSONTypes, methodIDs: make(map[string]uint32), requirements: make(map[*values.Shape][]methodRequirement), typeIDs: make(map[*values.Type]uint32), words: slices.Clone(m.Words), entries: make(map[string]int), conversions: slices.Clone(m.Conversions)}
+	p.nativeCodecs = make(map[*values.Type]*NativeValueCodec)
+	for _, pkg := range packages {
+		for _, d := range pkg.Types {
+			if d.NativeCodec == nil {
+				continue
+			}
+			if d.Shape == nil || d.Shape.Type == nil || d.NativeCodec.Decode == nil || d.NativeCodec.Encode == nil {
+				return nil, fmt.Errorf("invalid native value codec")
+			}
+			if old := p.nativeCodecs[d.Shape.Type]; old != nil && old != d.NativeCodec {
+				return nil, fmt.Errorf("conflicting native value codecs for %v", d.Shape.Type)
+			}
+			p.nativeCodecs[d.Shape.Type] = d.NativeCodec
+		}
+	}
+	for typ, codec := range p.nativeCodecs {
+		copy := *codec
+		p.nativeCodecs[typ] = &copy
+	}
 	p.init = -1
 	p.nativeImports = len(m.Imports)
 	seenShapes := make(map[*values.Shape]*values.Shape)
@@ -345,6 +427,11 @@ func Link(m *Module, packages ...Package) (*Program, error) {
 			flags := frozen.Model.PropFlags(op.Index)
 			op.step = row2.Step{Key: op.Index, Options: kvo.WriteOptions(flags)}
 			op.childModel = prop.TypeModel()
+			if list, ok := prop.AnyType().(*kvo.ListType); ok && !frozen.Mutable && op.Kind == ExtendedGetKey {
+				if _, objects := list.ItemType().(*kvo.EntityType); objects {
+					op.listAccess = kvo.BindListAccess(frozen.Model, op.Index)
+				}
+			}
 		}
 		var err error
 		op.Shape, err = snapshotShape(op.Shape, seenShapes)
@@ -395,6 +482,7 @@ func Link(m *Module, packages ...Package) (*Program, error) {
 		return nil, err
 	}
 	var records map[*values.Type]*RecordType
+	var pairResults map[*values.Type]bool
 	paths := make(map[string]bool)
 	for i := range packages {
 		pkg := &packages[i]
@@ -411,17 +499,25 @@ func Link(m *Module, packages ...Package) (*Program, error) {
 				return nil, fmt.Errorf("method receiver is not declared by package %s", pkg.Path)
 			}
 			key := exportKey{pkg.Path, m.Name, m.Receiver}
-			if m.Receiver == nil || m.Name == "" || m.Call == nil && m.Direct.Call == nil {
+			if m.Receiver == nil || m.Name == "" || m.Call == nil && m.Direct.Call == nil && m.Instantiate == nil {
 				return nil, fmt.Errorf("invalid native method")
 			}
 			if _, ok := exports[key]; ok {
 				return nil, fmt.Errorf("duplicate native method")
 			}
-			sig := Signature{Params: append([]*values.Type{m.Receiver}, m.Signature.Params...), Results: m.Signature.Results}
 			if m.Direct.Op != 0 && m.Direct.Call == nil {
 				return nil, fmt.Errorf("unbound direct method %s.%s", pkg.Path, m.Name)
 			}
-			exports[key] = &ExternalFunction{Ownership: m.Ownership, Direct: m.Direct, Name: m.Name, Signature: sig, Variadic: m.Variadic, Call: m.Call, DynamicTypes: m.DynamicTypes}
+			binding := m.Binding()
+			exports[key] = &binding
+		}
+
+		for _, v := range pkg.Values {
+			key := exportKey{pkg.Path, v.LinkName(), nil}
+			if _, exists := exports[key]; exists || v.Name == "" || v.Type == nil || v.Read == nil {
+				return nil, fmt.Errorf("invalid or duplicate package value %s.%s", pkg.Path, v.Name)
+			}
+			exports[key] = &ExternalFunction{Name: v.LinkName(), Signature: Signature{Results: []*values.Type{v.Type}}, Call: v.Read}
 		}
 
 		for i := range pkg.Functions {
@@ -433,7 +529,7 @@ func Link(m *Module, packages ...Package) (*Program, error) {
 			if f.Direct.Op != 0 && f.Direct.Call == nil {
 				return nil, fmt.Errorf("unbound direct function %s.%s", pkg.Path, f.Name)
 			}
-			if f.Call == nil && f.Direct.Call == nil {
+			if f.Call == nil && f.Direct.Call == nil && f.Instantiate == nil {
 				return nil, fmt.Errorf("%s.%s needs a native binding", pkg.Path, f.Name)
 			}
 			exports[key] = f
@@ -455,6 +551,38 @@ func Link(m *Module, packages ...Package) (*Program, error) {
 		}
 		// Copy the binding before snapshotting its signature; registration remains mutable.
 		f := *declaration
+		if f.Instantiate != nil {
+			var err error
+			for _, arg := range imp.TypeArgs {
+				if arg == nil {
+					return nil, fmt.Errorf("nil type argument for %s.%s", imp.Package, imp.Name)
+				}
+			}
+			f, err = f.Instantiate(slices.Clone(imp.TypeArgs))
+			f.Name = declaration.Name
+			if err != nil {
+				return nil, fmt.Errorf("%s.%s: %w", imp.Package, imp.Name, err)
+			}
+			if f.Instantiate != nil || f.Call == nil && f.Direct.Call == nil || f.Direct.Op != 0 && f.Direct.Call == nil {
+				return nil, fmt.Errorf("invalid generic binding %s.%s", imp.Package, imp.Name)
+			}
+			if f.Direct.Op != 0 || f.Direct.Call != nil {
+				instance := Package{Path: imp.Package}
+				if imp.Receiver == nil {
+					instance.Functions = []ExternalFunction{f}
+				} else {
+					if len(f.Signature.Params) == 0 || f.Signature.Params[0] != imp.Receiver {
+						return nil, fmt.Errorf("generic method receiver mismatch")
+					}
+					instance.Methods = []ExternalMethod{{Name: imp.Name, Receiver: imp.Receiver, Signature: Signature{Params: f.Signature.Params[1:], Results: f.Signature.Results}, Direct: f.Direct, Variadic: f.Variadic}}
+				}
+				if err := ValidateDirectBindings(append(slices.Clone(packages), instance)); err != nil {
+					return nil, err
+				}
+			}
+		} else if len(imp.TypeArgs) != 0 {
+			return nil, fmt.Errorf("unexpected type arguments for %s.%s", imp.Package, imp.Name)
+		}
 		if err := f.Ownership.Validate(f.Signature); err != nil {
 			return nil, fmt.Errorf("%s.%s: %w", imp.Package, imp.Name, err)
 		}
@@ -475,6 +603,19 @@ func Link(m *Module, packages ...Package) (*Program, error) {
 			return nil, err
 		}
 		g := linkNative(f, args, results)
+		if g.resultString {
+			if pairResults == nil {
+				pairResults = make(map[*values.Type]bool)
+				for _, pkg := range packages {
+					for _, decl := range pkg.Types {
+						if decl.Shape != nil && decl.Shape.Kind == values.TypedPairKind {
+							pairResults[decl.Shape.Type] = true
+						}
+					}
+				}
+			}
+			g.resultString = !pairResults[f.Signature.Results[0]]
+		}
 		if g.form != nil && (g.form.result == values.Pointer || g.form.result == values.Pair) {
 			if records == nil {
 				records = recordResults(packages)
@@ -486,6 +627,9 @@ func Link(m *Module, packages ...Package) (*Program, error) {
 			}
 		}
 		p.natives = append(p.natives, g)
+	}
+	if len(m.SourceBranches) != 0 {
+		p.sourceBranches = make(map[string]map[int]SourceBranch, len(m.SourceBranches))
 	}
 	for _, f := range m.Functions {
 		if _, ok := p.entries[f.Name]; ok || f.Name == "" {
@@ -508,6 +652,11 @@ func Link(m *Module, packages ...Package) (*Program, error) {
 		if len(f.Code) == 0 || (len(f.Lines) != 0 && len(f.Lines) != len(f.Code)) || (len(f.Positions) != 0 && len(f.Positions) != len(f.Code)) {
 			return nil, fmt.Errorf("%s: invalid code/line count", f.Name)
 		}
+		for pc, branch := range m.SourceBranches[f.Name] {
+			if pc < 0 || pc >= len(f.Code) || branch.PC < 0 || branch.PC >= len(f.Code) || !coverageBranch(f.Code[pc].Op()) || !coverageBranch(f.Code[branch.PC].Op()) {
+				return nil, fmt.Errorf("%s: invalid source branch at %d", f.Name, pc)
+			}
+		}
 		f.Signature = copySignature(f.Signature)
 		f.Code, f.Lines = slices.Clone(f.Code), slices.Clone(f.Lines)
 		var localReads []uint64
@@ -521,9 +670,17 @@ func Link(m *Module, packages ...Package) (*Program, error) {
 		}
 		f.LocalRecordReads = nil
 		f.Positions = slices.Clone(f.Positions)
+		if branches := m.SourceBranches[f.Name]; len(branches) != 0 {
+			p.sourceBranches[f.Name] = maps.Clone(branches)
+		}
 		f.Captures = slices.Clone(f.Captures)
 		p.entries[f.Name] = len(p.functions)
 		p.functions = append(p.functions, linkedFunction{Function: f, localReads: localReads, params: args, results: results, rSize: f.RCount, pSize: f.PCount})
+	}
+	for name := range m.SourceBranches {
+		if _, ok := p.entries[name]; !ok {
+			return nil, fmt.Errorf("source branches for unknown function %q", name)
+		}
 	}
 	if err := p.linkFunctions(m); err != nil {
 		return nil, err
@@ -539,6 +696,9 @@ func Link(m *Module, packages ...Package) (*Program, error) {
 		if !validateStorageShape(s, shapeStates) {
 			return nil, fmt.Errorf("invalid storage layout for %s", s.Type.Name())
 		}
+	}
+	if err := p.linkNativeErrors(seenShapes); err != nil {
+		return nil, err
 	}
 	if err := p.linkPanicTypes(); err != nil {
 		return nil, err
@@ -559,14 +719,30 @@ func Link(m *Module, packages ...Package) (*Program, error) {
 		return nil, err
 	}
 	p.shapeByType = make(map[*values.Type]*values.Shape, len(seenShapes))
+	p.nativeGoShapes = make(map[reflect.Type]*values.Shape)
 	for _, s := range seenShapes {
 		p.shapeByType[s.Type] = s
+		if s.Native != nil && s.Native.GoType != nil && s.Kind != values.InterfaceKind && p.typeIDs[s.Type] != 0 {
+			typ := s.Native.GoType
+			if old := p.nativeGoShapes[typ]; old != nil && old.Type != s.Type && typ.Kind() == reflect.Pointer && (old.Type.Repr() == values.Pointer || s.Type.Repr() == values.Pointer) {
+				return nil, fmt.Errorf("conflicting opaque native pointer identities for %v: %s and %s", typ, old.Type.Name(), s.Type.Name())
+			}
+			if old := p.nativeGoShapes[typ]; old == nil || s.Type.Name() < old.Type.Name() {
+				p.nativeGoShapes[typ] = s
+			}
+		}
 		if s.Kind == values.InterfaceKind {
 			for _, m := range s.Methods {
 				p.requirements[s] = append(p.requirements[s], methodRequirement{p.methodID(m.ID), m})
 			}
 		}
 
+	}
+	if err := p.linkNativeModels(packages); err != nil {
+		return nil, err
+	}
+	if err := p.linkNativeSlices(packages); err != nil {
+		return nil, err
 	}
 	for i := range p.functions {
 		f := &p.functions[i]
@@ -626,6 +802,14 @@ func Link(m *Module, packages ...Package) (*Program, error) {
 					if op != 0 {
 						f.Code[pc-1] = ABC(op, cmp.A(), cmp.B(), cmp.C())
 					}
+				}
+			}
+			if !m.NoOptimization && ins.Op() == OpExtended {
+				op := &p.extendedOps[ins.BC()]
+				s := op.Shape
+				// Mirror nativeLoadedValue only when no codec can change the pointer.
+				if op.Kind == ExtendedAddressLoad && s.Kind == values.PointerKind && s.Type.Repr() == values.Pair && s.Native != nil && s.Native.Load != nil && s.Native.Codec == nil && p.nativeCodecs[s.Type] == nil {
+					f.Code[pc] = WithBC(opNativePointerLoad, 0, ins.BC())
 				}
 			}
 			if ins.Op() == OpCallHostUU && p.natives[ins.C()].Direct.word != nil {

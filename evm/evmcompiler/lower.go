@@ -34,6 +34,7 @@ type outgoingPatch struct {
 	read bool
 }
 type lowerer struct {
+	cellLocals              map[*ssa.Alloc]vreg
 	ownership               *ownershipPlan
 	c                       *typedCompiler
 	fn                      *ssa.Function
@@ -135,8 +136,20 @@ func (c *typedCompiler) lowerFunction(fn *ssa.Function) {
 	if len(c.errors) > 0 {
 		return
 	}
+	// Check source-level row writes before store fusion can erase the Store.
+	for _, block := range fn.Blocks {
+		for _, instruction := range block.Instrs {
+			if store, ok := instruction.(*ssa.Store); ok && c.dereferenceWrites[store.Pos()] && f.isReadRecord(f.regs[store.Addr][0].typ) {
+				c.fail(store.Pos(), "cannot replace a read-only model row through a pointer")
+			}
+		}
+	}
+	if len(c.errors) > 0 {
+		return
+	}
 	if f.optimizing() {
 		f.reuseLoopSlots()
+		f.cellLocals = f.findCellLocals()
 		f.packed = f.findPackedSlices()
 		f.recordLists = f.findRecordLists()
 		f.planInvariantBounds()
@@ -145,6 +158,10 @@ func (c *typedCompiler) lowerFunction(fn *ssa.Function) {
 		f.emit(evm.WithBC(evm.OpFunction, f.regs[fn][0].slot, c.functionRef(fn, f.pos)))
 	}
 	for _, g := range f.globals {
+		if f.c.externalValue(g) != nil {
+			f.checkExternalValueUses(g)
+			continue
+		}
 		f.emit(evm.WithBC(evm.OpGlobal, f.regs[g][0].slot, c.globals[g]))
 		if f.regs[g][0].typ.Repr() == values.Pair {
 			tag := uint64(0)
@@ -152,6 +169,10 @@ func (c *typedCompiler) lowerFunction(fn *ssa.Function) {
 				tag = values.NativeAddress
 			}
 			f.emit(evm.WithBC(evm.OpConst, f.regs[g][0].slot, c.word(tag)))
+			s := f.shape(g.Type().Underlying().(*types.Pointer).Elem())
+			if s.Native != nil && s.Native.Address != nil {
+				f.extended(evm.ExtendedNativeAddress, s, f.regs[g], f.regs[g], 0, 0, nil)
+			}
 		}
 	}
 	for _, v := range f.constants {
@@ -608,6 +629,9 @@ func (f *lowerer) instruction(i ssa.Instruction) {
 	if f.deferInstruction(i) {
 		return
 	}
+	if load, ok := i.(*ssa.UnOp); ok && f.loadExternalValue(load) {
+		return
+	}
 	if f.extendedInstruction(i) {
 		return
 	}
@@ -626,9 +650,15 @@ func (f *lowerer) instruction(i ssa.Instruction) {
 	case *ssa.ChangeInterface:
 		f.move(f.regs[i][0], f.regs[i.X][0])
 	case *ssa.ChangeType:
-		f.move(f.regs[i][0], f.regs[i.X][0])
+		from, to := f.shape(i.X.Type()), f.shape(i.Type())
+		if from.CellStruct != nil || to.CellStruct != nil {
+			f.extended(evm.ExtendedConvert, to, f.regs[i.X], f.regs[i], 0, 0, from)
+		} else {
+			f.move(f.regs[i][0], f.regs[i.X][0])
+		}
 	case *ssa.Extract: // Already names its component register.
 	case *ssa.Jump:
+		f.pos = token.NoPos
 		b := i.Block()
 		to := b.Succs[0]
 		pos := f.pos
@@ -642,6 +672,11 @@ func (f *lowerer) instruction(i ssa.Instruction) {
 			f.jump(evm.OpJump, 0, to.Index)
 		}
 	case *ssa.If:
+		if pos := f.c.branchPositions[i]; pos.IsValid() {
+			f.pos = pos
+		} else if pos := i.Cond.Pos(); pos.IsValid() {
+			f.pos = pos
+		}
 		b := i.Block()
 		yes, no := f.edge(b, b.Succs[0]), f.edge(b, b.Succs[1])
 		if neg, ok := i.Cond.(*ssa.BinOp); f.optimizing() && ok && branchUsesInequality(neg) {

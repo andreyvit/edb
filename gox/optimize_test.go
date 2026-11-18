@@ -12,16 +12,17 @@ import (
 )
 
 func TestPlannedTagsRemainMutable(t *testing.T) {
-	source := `func Page(b *gox.Builder, extra string) {
+	source := `package plugin
+func Page(b *gox.Builder, extra string) {
  <section class="outer">
-  class(extra)
-  for i:=0;i<3;i++ {
+  b.Class(extra)
+  for i:=0;(i<3);i++ {
    <button class="base" disabled title="original">
-    attr("disabled",i==1)
-    class("one")
-    if i==2 {class("")}
-    class(extra)
-    attr("title",extra)
+    b.Attr("disabled",i==1)
+    b.Class("one")
+    if i==2 {b.Attr("class", "")}
+    b.Class(extra)
+    b.Attr("title",extra)
     <svg><path d="M0 0L1 1" /></svg>
     "label"
    </button>
@@ -58,7 +59,8 @@ func TestPlannedTagsRemainMutable(t *testing.T) {
 func TestBatchedOperationsPreserveAttributeEvaluation(t *testing.T) {
 	// The helper cannot edit the opening tag from inside an attribute expression.
 	// Batching must retain the begin-attribute operation before evaluating it.
-	tmpl, err := gox.Compile("attributes.gox", `func Page(b *gox.Builder) {
+	tmpl, err := gox.Compile("attributes.gox", `package plugin
+func Page(b *gox.Builder) {
  <div class="base" title={mutate()}></div>
 }
 func mutate(b *gox.Builder)string {b.Class("extra");return "value"}`)
@@ -72,5 +74,57 @@ func mutate(b *gox.Builder)string {b.Class("extra");return "value"}`)
 	got, err := p.Render(context.Background(), nil, gox.RenderOptions{})
 	if got != "" || err == nil || !strings.Contains(err.Error(), "attribute helper called while evaluating an attribute") {
 		t.Fatal(got, err)
+	}
+}
+
+func TestAttributeHelpersInTextOnlyElements(t *testing.T) {
+	tmpl, err := gox.Compile("classes.gox", `package plugin
+func Page(b *gox.Builder, value string) {
+ <textarea class="base">
+  addClass("field")
+  value
+ </textarea>
+ <title>
+  addClass("heading")
+  value
+ </title>
+ <label class="parent">
+  <input title={value}>
+  addClass("input")
+  <img />
+  addClass("image")
+ </label>
+}
+func addClass(b *gox.Builder, value string) { b.Class(value) }`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	p, err := tmpl.Link()
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err := p.Render(context.Background(), []values.Value{values.String("</textarea><script>")}, gox.RenderOptions{})
+	want := `<textarea class="base field">&lt;/textarea&gt;&lt;script&gt;</textarea><title class="heading">&lt;/textarea&gt;&lt;script&gt;</title><label class="parent"><input title="&lt;/textarea&gt;&lt;script&gt;" class="input"><img class="image"></label>`
+	if err != nil || got != want {
+		t.Fatalf("got %q, %v; want %q", got, err, want)
+	}
+}
+
+func TestTextOnlyElementsRejectRenderingHelpers(t *testing.T) {
+	tmpl, err := gox.Compile("textarea.gox", `package plugin
+func Page(b *gox.Builder) {
+ <textarea>markup()</textarea>
+}
+func markup(b *gox.Builder) { <strong>"unsafe"</strong> }`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	p, err := tmpl.Link()
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err := p.Render(context.Background(), nil, gox.RenderOptions{})
+	if got != "" || err == nil {
+		t.Fatalf("got %q, %v; want rendering context error", got, err)
 	}
 }

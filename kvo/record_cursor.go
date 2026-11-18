@@ -22,6 +22,9 @@ type RecordCursor struct {
 
 func (c RecordCursor) Len() int { return c.remaining }
 func (c *RecordCursor) Next() (Record, bool) {
+	if c.remaining == 0 {
+		return Record{}, false
+	}
 	r, ok := c.next()
 	if ok {
 		c.remaining--
@@ -34,12 +37,16 @@ func (c *RecordCursor) next() (Record, bool) {
 	l := c.list
 	switch l.kind {
 	case messagePackRepresentation, ownedMessagePackRepresentation:
+		// Go arrays zero-fill elements omitted by a shorter serialized list.
+		if l.plan.typ.Kind() == reflect.Array && c.msg.Len() == 0 {
+			return c.zeroElement(), true
+		}
 		_, v, ok := c.msg.Next()
 		if !ok {
 			return Record{}, false
 		}
 		if v.Nil() {
-			return Record{}, true
+			return c.zeroElement(), true
 		}
 		return planMessagePack(indirectPlan(l.plan.elem), v.Raw()), true
 	case nativeRepresentation:
@@ -64,6 +71,14 @@ func (c *RecordCursor) next() (Record, bool) {
 		return Encoded(v.Container()).WithModel(c.model), true
 	}
 }
+func (c *RecordCursor) zeroElement() Record {
+	p := c.list.plan.elem
+	if p.typ.Kind() == reflect.Pointer || p.kind == nativeOption {
+		return Record{}
+	}
+	return planMessagePack(p, emptyMessagePackObject)
+}
+
 func (c RecordCursor) Slice() []Record {
 	return c.slice(borrowElements)
 }
@@ -122,6 +137,9 @@ func (l RecordList) Cursor() RecordCursor {
 	switch raw.kind {
 	case messagePackRepresentation, ownedMessagePackRepresentation:
 		c.msg = msgpack.Trusted(raw.data.AsBytes()).Iter()
+		if raw.plan.typ.Kind() == reflect.Array && c.msg.Len() > c.remaining {
+			panic(row2.ErrValue)
+		}
 	case nativeRepresentation:
 	default:
 		c.wire = row2.Trusted(raw.data.AsBytes()).Iter()

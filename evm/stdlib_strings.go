@@ -171,12 +171,16 @@ func standardStrings(c *Call) error {
 			return err
 		}
 		elems := make([]string, n)
-		cells := values.CellSlice(args[0].P, n)
+		shape := c.program.Shape(c.native.Signature.Params[0])
 		size := uint64(0)
 		if n > 0 {
 			size = (n - 1) * args[1].R
 		}
-		for i, v := range cells {
+		for i := uint64(0); i < n; i++ {
+			v, err := c.SliceElement(shape, args[0], i)
+			if err != nil {
+				return err
+			}
 			if i&255 == 255 {
 				if err := c.budget.contextErr(); err != nil {
 					return err
@@ -201,18 +205,19 @@ func (c *Call) stringSliceResult(i int, ss []string) error {
 	if len(ss) > math.MaxUint32 {
 		return ErrAllocation
 	}
-	p, err := allocCells(uint64(len(ss)), &c.budget.allocated, c.budget.limits)
+	shape := c.program.Shape(c.native.Signature.Results[i])
+	storage := collectionStorageFor(shape, false)
+	p, err := storage.allocate(uint64(len(ss)), shape.Elem.Cells, &c.budget.allocated, c.budget.limits)
 	if err != nil {
 		return err
 	}
-	cells := values.CellSlice(p, uint64(len(ss)))
 	for i, s := range ss {
 		if i&255 == 255 {
 			if err := c.budget.contextErr(); err != nil {
 				return err
 			}
 		}
-		cells[i] = values.String(s)
+		storage.scalarStore(storage.at(p, uint64(i), shape.Elem.Cells), values.String(s))
 	}
 	v := values.SliceValue(p, uint32(len(ss)), uint32(len(ss)))
 	if ss == nil {

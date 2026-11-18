@@ -123,7 +123,9 @@ func (n *nilLowerer) expression(expr ast.Expr) ast.Expr {
 		receiver := n.expression(e.X)
 		if n.c.pointerField(e) {
 			receiver = n.hold(receiver)
-			n.statements = append(n.statements, &ast.IfStmt{Cond: &ast.BinaryExpr{X: receiver, Op: token.EQL, Y: ast.NewIdent("nil")}, Body: &ast.BlockStmt{List: []ast.Stmt{n.c.op(n.missing), &ast.BranchStmt{Tok: token.GOTO, Label: ast.NewIdent(n.label)}}}})
+			guard := &ast.IfStmt{Cond: &ast.BinaryExpr{X: receiver, Op: token.EQL, Y: ast.NewIdent("nil")}, Body: &ast.BlockStmt{List: []ast.Stmt{n.c.op(n.missing), &ast.BranchStmt{Tok: token.GOTO, Label: ast.NewIdent(n.label)}}}}
+			n.c.markSynthetic(guard, receiver)
+			n.statements = append(n.statements, guard)
 		}
 		return &ast.SelectorExpr{X: receiver, Sel: e.Sel}
 	case *ast.CallExpr:
@@ -140,6 +142,7 @@ func (n *nilLowerer) expression(expr ast.Expr) ast.Expr {
 			typ := ast.Expr(ast.NewIdent("bool"))
 			if t := n.c.info.TypeOf(e); t != nil {
 				if parsed, err := parser.ParseExpr(types.TypeString(t, func(p *types.Package) string { return p.Name() })); err == nil {
+					clearPositions(parsed)
 					typ = parsed
 				}
 			}
@@ -148,11 +151,12 @@ func (n *nilLowerer) expression(expr ast.Expr) ast.Expr {
 			n.statements = nil
 			right := n.expression(e.Y)
 			n.statements = append(n.statements, &ast.AssignStmt{Lhs: []ast.Expr{ast.NewIdent(name)}, Tok: token.ASSIGN, Rhs: []ast.Expr{right}})
-			condition := ast.Expr(ast.NewIdent(name))
+			pos := n.c.syntheticPosition()
+			condition := ast.Expr(&ast.Ident{Name: name, NamePos: pos})
 			if e.Op == token.LOR {
-				condition = &ast.UnaryExpr{Op: token.NOT, X: condition}
+				condition = &ast.UnaryExpr{OpPos: pos, Op: token.NOT, X: condition}
 			}
-			n.statements = append(outer, &ast.IfStmt{Cond: condition, Body: &ast.BlockStmt{List: n.statements}})
+			n.statements = append(outer, &ast.IfStmt{If: pos, Cond: condition, Body: &ast.BlockStmt{List: n.statements}})
 			return ast.NewIdent(name)
 		}
 		right := n.expression(e.Y)
@@ -199,4 +203,41 @@ func (n *nilLowerer) expression(expr ast.Expr) ast.Expr {
 		return &copy
 	}
 	return expr
+}
+
+const syntheticFilename = "_gox_synthetic.go"
+
+// Generated nil fallback paths are implementation details, not source branches.
+// Keep the operation's diagnostic location; only its generated Go is unmapped.
+func (c *compiler) markSynthetic(node ast.Node, preserve ast.Node) {
+	pos := c.syntheticPosition()
+	ast.Inspect(node, func(node ast.Node) bool {
+		if node == preserve {
+			return false
+		}
+		switch node := node.(type) {
+		case *ast.IfStmt:
+			node.If = pos
+		case *ast.BinaryExpr:
+			node.OpPos = pos
+		case *ast.CallExpr:
+			node.Lparen, node.Rparen = pos, pos
+		case *ast.Ident:
+			node.NamePos = pos
+		case *ast.BasicLit:
+			node.ValuePos = pos
+		case *ast.BlockStmt:
+			node.Lbrace, node.Rbrace = pos, pos
+		case *ast.BranchStmt:
+			node.TokPos = pos
+		}
+		return true
+	})
+}
+
+func (c *compiler) syntheticPosition() token.Pos {
+	if c.syntheticPos == token.NoPos {
+		c.syntheticPos = c.files.AddFile(syntheticFilename, -1, 1<<20).Pos(0)
+	}
+	return c.syntheticPos
 }

@@ -1,5 +1,5 @@
 // Immutable KVO records travel as cells and borrow storage until the compiler
-// inserts an ownership copy. Mutable editors remain bound to a RecordScope.
+// inserts an ownership copy. Mutable handles retain their editor and materialized field values.
 package evm
 
 import (
@@ -22,12 +22,17 @@ import (
 const VMFieldBase = kvo.RuntimePropBase
 
 type RecordType struct {
+	// NativeAllocation selects the native struct storage for guest-created
+	// collections of this row. Nil keeps generic record storage.
+	NativeAllocation reflect.Type
+
 	// SchemaView exposes the properties supported by the current KVO codec.
 	SchemaView bool
 	Name       string
 	Model      *kvo.Model
 	Mutable    bool
-	Pointer    *values.Type // guest *Model: Pair for immutable cells, Pointer for editors
+	Value      *values.Type // guest Model value, distinct from its read handle
+	Pointer    *values.Type // guest *Model: Pair for immutable cells and editable rows
 }
 
 // Only direct pointer-result imports need this index. A schema can expose
@@ -47,9 +52,9 @@ func recordResults(packages []Package) map[*values.Type]*RecordType {
 func NewRecordType(name string, model *kvo.Model, mutable bool) *RecordType {
 	typ := kvo.Type(model)
 	if mutable {
-		typ = values.NewType("*"+name, values.Pointer)
+		typ = mutableModelFor(model).typ
 	}
-	return &RecordType{Name: name, Model: model, Mutable: mutable, Pointer: typ}
+	return &RecordType{Name: name, Model: model, Mutable: mutable, Pointer: typ, Value: values.NewType(name, values.Pointer)}
 }
 
 // ModelPackage declares read and edit handles for every entity in a completed
@@ -81,6 +86,9 @@ func ModelPackage(path string, schemas ...*kvo.Schema) (Package, error) {
 			b.WriteRune(r)
 		}
 		base := b.String()
+		if override := model.RowName(); override != "" {
+			base = override
+		}
 		if !token.IsIdentifier(base) || !token.IsExported(base) {
 			return Package{}, fmt.Errorf("invalid guest model name %q from %q", base, model.Name())
 		}
@@ -173,26 +181,26 @@ func RecordScalarType(t kvo.AnyType) *values.Type {
 
 type recordScopeKey struct{}
 type RecordScope struct {
-	fields      map[*kvo.Editor][]*recordFieldValue
-	writer      row2.Writer // shared scratch for structural row edits in this transaction
-	closed      bool
-	entries     []*borrowedRecord
-	spareRows   []borrowedRecord
-	spareTokens [][2]values.Value
-	local       [8]localRecordSlot
-	reads       map[recordSite]*borrowedRecord
+	editors map[*kvo.Editor]*editorState
+	closed  bool
+	local   [8]localRecordSlot
+	reads   map[recordSite]*borrowedRecord
+}
+type editorState struct {
+	edit    *kvo.Editor
+	backing any
+	fields  []*recordFieldValue
 }
 type localRecordSlot struct {
 	site recordSite
 	row  *borrowedRecord
 }
 type borrowedRecord struct {
-	identity unsafe.Pointer
-	read     kvo.Record
-	edit     *kvo.Editor
-	model    *kvo.Model
-	parent   *borrowedRecord
-	step     row2.Step
+	read   kvo.Record
+	state  *editorState
+	model  *kvo.Model
+	parent *borrowedRecord
+	step   row2.Step
 }
 
 type recordContext struct {
@@ -207,8 +215,8 @@ func (c *recordContext) Value(key any) any {
 	return c.Context.Value(key)
 }
 
-// WithRecords binds mutable editors to one transaction. Close the scope before
-// ending the transaction. Immutable reads do not need a scope.
+// WithRecords shares editor caches and local child slots during a call.
+// Closing it releases those caches without invalidating held row handles.
 func WithRecords(ctx context.Context) (context.Context, *RecordScope) {
 	if ctx == nil {
 		panic("nil parent context")
@@ -228,28 +236,8 @@ func scopeFromContext(ctx context.Context) *RecordScope {
 
 func (s *RecordScope) Close() { *s = RecordScope{closed: true} }
 
-// Tokens and rows live in separate arrays. A script retaining a token after
-// Close must not keep transaction data alive. Host-supplied rows arrive in
-// batches; script allocations grow by one to honor the current run's budget.
-func (s *RecordScope) newRecord(host bool) *borrowedRecord {
-	if s.closed {
-		panic("closed record scope")
-	}
-	if len(s.spareRows) == 0 {
-		n := 1
-		if host {
-			n = min(32, 1+len(s.entries))
-		}
-		s.spareRows = make([]borrowedRecord, n)
-		s.spareTokens = make([][2]values.Value, n)
-	}
-	r := &s.spareRows[0]
-	r.identity = unsafe.Pointer(&s.spareTokens[0])
-	s.spareRows, s.spareTokens = s.spareRows[1:], s.spareTokens[1:]
-	// Copying the opaque script struct preserves its private index and seal.
-	*(*values.Value)(r.identity) = values.Value{R: uint64(len(s.entries)), P: r.identity}
-	s.entries = append(s.entries, r)
-	return r
+func newMutableRecord() *borrowedRecord {
+	return new(borrowedRecord)
 }
 func (s *RecordScope) Read(model *kvo.Model, m row2.View) values.Value {
 	return s.ReadRecord(model, kvo.Encoded(m))
@@ -275,9 +263,16 @@ func (vm *VM) recordSite(f frame) recordSite {
 	return recordSite{vm, f.function, f.pc - 1, len(vm.stack)}
 }
 
-const recordHandleBytes = uint64(unsafe.Sizeof(borrowedRecord{}) + unsafe.Sizeof([2]values.Value{}))
+const recordHandleBytes = uint64(unsafe.Sizeof(borrowedRecord{}))
 
 func (s *RecordScope) resultSlot(site recordSite, b *executionBudget) (values.Value, *borrowedRecord, error) {
+	if s == nil || s.closed {
+		if err := charge(recordHandleBytes, &b.allocated, b.limits); err != nil {
+			return values.Value{}, nil, err
+		}
+		r := newMutableRecord()
+		return values.Value{P: unsafe.Pointer(r)}, r, nil
+	}
 	// Bytecode layout can put several hot sites in the same initial slot.
 	// Probe the small table before allocating an overflow map.
 	var free *localRecordSlot
@@ -285,7 +280,7 @@ func (s *RecordScope) resultSlot(site recordSite, b *executionBudget) (values.Va
 		for i := range s.local {
 			slot := &s.local[(site.pc+i)&(len(s.local)-1)]
 			if slot.site == site {
-				return values.Value{P: slot.row.identity}, slot.row, nil
+				return values.Value{P: unsafe.Pointer(slot.row)}, slot.row, nil
 			}
 			if slot.row == nil {
 				free = slot
@@ -294,14 +289,14 @@ func (s *RecordScope) resultSlot(site recordSite, b *executionBudget) (values.Va
 		}
 		if free == nil {
 			if r := s.reads[site]; r != nil {
-				return values.Value{P: r.identity}, r, nil
+				return values.Value{P: unsafe.Pointer(r)}, r, nil
 			}
 		}
 	}
 	if err := charge(recordHandleBytes, &b.allocated, b.limits); err != nil {
 		return values.Value{}, nil, err
 	}
-	r := s.newRecord(false)
+	r := newMutableRecord()
 	if free != nil {
 		// Put the new site first. In a scan, the entry call runs once and
 		// the back-edge call can then hit its home slot on every row.
@@ -314,7 +309,7 @@ func (s *RecordScope) resultSlot(site recordSite, b *executionBudget) (values.Va
 		}
 		s.reads[site] = r
 	}
-	return values.Value{P: r.identity}, r, nil
+	return values.Value{P: unsafe.Pointer(r)}, r, nil
 }
 
 // SetReadRecordResult returns one immutable KVO row from a host function.
@@ -346,18 +341,24 @@ func (c *Call) recordResult(model *kvo.Model, m kvo.Record, window bool) (values
 	return v, nil
 }
 
-// SetEditRecordResult returns a transaction-bound editor and meters its handle.
+// SetEditRecordResult returns a mutable KVO row with the editor's native lifetime.
 func (c *Call) SetEditRecordResult(model *kvo.Model, e *kvo.Editor) error {
+	return c.SetBackedEditRecordResult(model, e, nil)
+}
+
+// SetBackedEditRecordResult keeps the native backing with the virtual row.
+func (c *Call) SetBackedEditRecordResult(model *kvo.Model, e *kvo.Editor, backing any) error {
 	scope := c.budget.recordScope()
-	if scope == nil || scope.closed {
-		return fmt.Errorf("KVO access outside record scope")
-	}
 	if e != nil {
-		if err := c.ChargeAllocation(recordHandleBytes); err != nil {
+		n := recordHandleBytes
+		if scope == nil || scope.closed || scope.editors[e] == nil {
+			n += uint64(unsafe.Sizeof(editorState{}))
+		}
+		if err := c.ChargeAllocation(n); err != nil {
 			return err
 		}
 	}
-	c.SetResult(0, scope.EditRecord(model, e))
+	c.SetResult(0, scope.editRecord(model, e, backing))
 	return nil
 }
 
@@ -368,26 +369,45 @@ func (s *RecordScope) Edit(model *kvo.Model, m *row2.Editor) values.Value {
 	return s.EditRecord(model, kvo.EditEncoded(m))
 }
 func (s *RecordScope) EditRecord(model *kvo.Model, m *kvo.Editor) values.Value {
+	return s.editRecord(model, m, nil)
+}
+func (s *RecordScope) editRecord(model *kvo.Model, m *kvo.Editor, backing any) values.Value {
 	if m != nil && m.NativeModel() != nil && m.NativeModel() != model {
 		panic("incorrect native record model")
 	}
 	if m == nil {
 		return values.Value{}
 	}
-	r := s.newRecord(true)
-	r.edit, r.model = m.WithModel(model), model
-	return values.Value{P: r.identity}
+	var state *editorState
+	if s != nil && !s.closed {
+		state = s.editors[m]
+	}
+	if state == nil {
+		state = &editorState{edit: m.WithModel(model), backing: backing}
+		if s != nil && !s.closed {
+			if s.editors == nil {
+				s.editors = make(map[*kvo.Editor]*editorState)
+			}
+			s.editors[m] = state
+		}
+	} else if backing != nil {
+		state.backing = backing
+	}
+	r := newMutableRecord()
+	r.state, r.model = state, model
+	return editorValue(r)
 }
-func (s *RecordScope) lookup(v values.Value) *borrowedRecord {
+func mutableRecord(v values.Value) *borrowedRecord {
+	v = recordCell(v)
 	if v.P == nil {
 		return nil
 	}
-	seal := *(*values.Value)(v.P)
-	if seal.R >= uint64(len(s.entries)) {
+	m := mutableRepresentation(v)
+	if m == nil || v.Representation() != m.editorID() {
 		return nil
 	}
-	r := s.entries[seal.R]
-	if r.identity != seal.P {
+	r := (*borrowedRecord)(v.P)
+	if r.model != m.model {
 		return nil
 	}
 	return r
@@ -404,16 +424,25 @@ func (s *RecordScope) Mutable(v values.Value, model *kvo.Model) (*row2.Editor, e
 	return e.Packed(), nil
 }
 func (s *RecordScope) MutableRecord(v values.Value, model *kvo.Model) (*kvo.Editor, error) {
-	r := s.lookup(v)
-	if r == nil || r.model != model || r.edit == nil || r.parent != nil {
-		return nil, fmt.Errorf("expected a live mutable root record")
+	r := mutableRecord(v)
+	if r == nil || r.model != model || r.state == nil || r.parent != nil {
+		return nil, fmt.Errorf("expected a mutable root record")
 	}
-	return r.edit, nil
+	return r.state.edit, nil
+}
+
+// MutableRecord resolves the native editor and backing without a session lookup.
+func (c *Call) MutableRecord(v values.Value, model *kvo.Model) (*kvo.Editor, any, error) {
+	r := mutableRecord(v)
+	if r == nil || r.model != model || r.state == nil || r.parent != nil {
+		return nil, nil, fmt.Errorf("expected a mutable root record")
+	}
+	return r.state.edit, r.state.backing, nil
 }
 
 // Resolve child views on use so a read of a missing child does not create it.
 // Iterative resolution keeps guest-controlled nesting off the Go call stack.
-func (r *borrowedRecord) editPath(path []row2.Step, b *executionBudget) (*kvo.Editor, []row2.Step, error) {
+func (r *borrowedRecord) editPath(path []row2.Step, b *executionBudget) (*editorState, []row2.Step, error) {
 	for r.parent != nil {
 		if len(path)&255 == 255 {
 			if err := b.contextErr(); err != nil {
@@ -429,7 +458,7 @@ func (r *borrowedRecord) editPath(path []row2.Step, b *executionBudget) (*kvo.Ed
 		r = r.parent
 	}
 	slices.Reverse(path)
-	return r.edit, path, nil
+	return r.state, path, nil
 }
 
 func (b *executionBudget) recordScope() *RecordScope {
@@ -470,6 +499,13 @@ func (vm *VM) recordOp(f frame, op, second *ExtendedOp, b *executionBudget) erro
 				vm.write(f, op.Out[0], values.Int(int64(list.Len())))
 				return nil
 			case ExtendedRecordListIndex:
+				if vm.recordLists == nil {
+					n := vm.program.recordListSlots
+					if err := charge(uint64(n)*uint64(unsafe.Sizeof(recordListIterator{})), &b.allocated, b.limits); err != nil {
+						return err
+					}
+					vm.recordLists = make([]recordListIterator, n)
+				}
 				value := vm.read(f, op.In[0])
 				cache := &vm.recordLists[op.listSlot]
 				if cache.owner != value || cache.generation != vm.recordListGeneration {
@@ -500,12 +536,35 @@ func (vm *VM) recordOp(f frame, op, second *ExtendedOp, b *executionBudget) erro
 				}
 			}
 		}
-		r, err := readRecordCell(vm.read(f, op.In[0]), op.Record.Model)
+		input := vm.read(f, op.In[0])
+		if op.Flags&RecordValueReceiver != 0 && op.Source.Native != nil {
+			layout := op.Source.Native
+			p := layout.Compare.Zero
+			if input.P != nil {
+				if snapshot := (*values.Value)(values.CellAt(input.P, layout.OpaqueCell-1)).P; snapshot != nil {
+					p = snapshot
+				}
+			}
+			input = layout.Address.Encode(p)
+		}
+		r, err := readRecordCell(input, op.Record.Model)
 		if err != nil {
 			return err
 		}
 		if r.Missing() {
-			return fmt.Errorf("missing %s record", op.Record.Name)
+			if op.Flags&RecordValueReceiver == 0 && (input.R != 0 || input.P == nil) {
+				return fmt.Errorf("missing %s record", op.Record.Name)
+			}
+			// An addressable zero row has a cell, even though its record is empty.
+			switch op.Kind {
+			case ExtendedRecordListIndex:
+				return ErrBounds
+			case ExtendedGetChildKey:
+				return fmt.Errorf("missing %s record", recordDisplayName(op.Source))
+			default:
+				vm.write(f, op.Out[0], values.Value{})
+				return nil
+			}
 		}
 		switch op.Kind {
 		case ExtendedRecordListLen:
@@ -550,15 +609,16 @@ func (vm *VM) recordOp(f frame, op, second *ExtendedOp, b *executionBudget) erro
 		vm.r[f.rb+int(op.Out[0].Slot)] = r.GetValue(op.Index).R
 		return nil
 	}
+	input := recordCell(vm.read(f, op.In[0]))
+	if native, ok := nativeMutableRecord(input); ok {
+		return vm.nativeMutableField(f, op, native, b)
+	}
 	scope := b.recordScope()
-	if scope == nil {
-		return fmt.Errorf("KVO access outside record scope")
-	}
-	r := scope.lookup(values.Value{P: vm.p[f.pb+int(op.In[0].Slot)]})
+	r := mutableRecord(input)
 	if r == nil || r.model != op.Record.Model {
-		return fmt.Errorf("invalid or expired %s record", op.Record.Name)
+		return fmt.Errorf("invalid %s record", op.Record.Name)
 	}
-	writable := r.parent != nil || r.edit != nil
+	writable := r.parent != nil || r.state != nil
 	if op.Record.Mutable != writable {
 		return fmt.Errorf("wrong access mode for %s", op.Record.Name)
 	}
@@ -567,13 +627,14 @@ func (vm *VM) recordOp(f frame, op, second *ExtendedOp, b *executionBudget) erro
 		if vm.program.functions[f.function].localRead(f.pc - 1) {
 			site = vm.recordSite(f)
 		}
-		v, child, err := scope.resultSlot(site, b)
+		_, child, err := scope.resultSlot(site, b)
 		if err != nil {
 			return err
 		}
 		child.model = op.childModel
 		child.parent, child.step = r, op.step
-		vm.p[f.pb+int(op.Out[0].Slot)] = v.P
+		child.state = nil
+		vm.write(f, op.Out[0], editorValue(child))
 		return nil
 	}
 	if op.Shape.Type.Repr() != values.Raw {
@@ -581,14 +642,14 @@ func (vm *VM) recordOp(f frame, op, second *ExtendedOp, b *executionBudget) erro
 	}
 	var scratch [8]row2.Step
 	scratch[0] = op.step
-	edit, path, err := r.editPath(scratch[:1], b)
+	state, path, err := r.editPath(scratch[:1], b)
 	if err != nil {
 		return err
 	}
 	if op.Kind == ExtendedSetKey {
-		return edit.TryFastSetPathValueWithWriter(path, values.Uint(vm.r[f.rb+int(op.In[1].Slot)]), &scope.writer)
+		return state.edit.TryFastSetPathValueWithWriter(path, values.Uint(vm.r[f.rb+int(op.In[1].Slot)]), nil)
 	} else {
-		vm.r[f.rb+int(op.Out[0].Slot)] = edit.GetPathValue(path).R
+		vm.r[f.rb+int(op.Out[0].Slot)] = state.edit.GetPathValue(path).R
 	}
 	return nil
 }
@@ -601,7 +662,21 @@ func recordCell(v values.Value) values.Value {
 	}
 	return v
 }
+
+// Record reads a guest immutable row, including an explicit value copy.
+// The returned record retains its existing native representation and lifetime.
+// Both a nil row pointer and a zero row value have missing record contents.
+// Callers needing pointer identity must also inspect the original argument.
+func (c *Call) Record(v values.Value, model *kvo.Model) (kvo.Record, error) {
+	return readRecordCell(v, model)
+}
+
 func readRecordCell(v values.Value, model *kvo.Model) (kvo.Record, error) {
+	return RecordValue(v, model)
+}
+
+// RecordValue reads an immutable row or its explicit value copy.
+func RecordValue(v values.Value, model *kvo.Model) (kvo.Record, error) {
 	v = recordCell(v)
 	if v.P == nil {
 		return kvo.Record{}, nil

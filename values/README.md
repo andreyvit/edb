@@ -20,8 +20,11 @@ integer payloads in P.
 - Time: Unix nanoseconds plus a reserved zero sentinel when they fit; otherwise
   a 12-byte integer payload preserves Unix seconds and nanoseconds. The instant
   immediately before the epoch uses a shared payload to avoid the zero sentinel.
-  `AsTime` returns UTC and preserves precision/range, not timezone or monotonic
-  readings. Legacy string timestamps remain readable.
+  `Time` explicitly stores an instant in UTC. `NativeTime` preserves the complete
+  Go value: canonical UTC uses that same encoding; other values use an immutable
+  24-byte `time.Time` copy with R set to the maximum uint64. `AsTime` preserves
+  timezone and monotonic data from this native form. Ownership shares the
+  immutable copy. Legacy string timestamps remain readable.
 - KVO records/collections: compact typed pairs with a physical representation ID.
 
 `TypedPair` packs tag `0110`, a 28-bit representation ID and a 32-bit auxiliary
@@ -42,10 +45,10 @@ Use `Unpack`; P need not point to a box.
 | `0000` | 60-bit concrete type ID; P is the direct pointer or fallback box |
 | `0100` | 60-bit plain string length |
 | `10` / `11` | 32-bit length and 30-bit spare capacity for the selected byte/any slice type |
+| `0010` | 60-bit concrete type ID; P is a native Go pointer, including nil (Pair pointer payload with R=NativeAddress) |
 | `0001` | 16-bit exact type ID and 44-bit string length |
 | `0011` | 16-bit exact type ID, 12-bit spare capacity and 32-bit length |
 | `0101` | 16-bit exact type ID, 22-bit spare capacity and 22-bit length |
-
 | `0110` | 28-bit representation ID and 32-bit auxiliary value |
 
 Implicit slice tags select exact linked types. Capacity is length + spare.

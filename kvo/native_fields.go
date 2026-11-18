@@ -1,6 +1,7 @@
 package kvo
 
 import (
+	"fmt"
 	"math"
 	"reflect"
 	"slices"
@@ -274,4 +275,37 @@ func (p *nativePlan) fieldAccess(path []int) *nativebind.Field {
 		t = f.Type
 	}
 	return p.fieldBinding(t).Field(t.Field(path[len(path)-1]).Name).AtOffset(offset)
+}
+
+// NativeField addresses an exposed field in a live Go object. It does not decode
+// encoded records or unwrap optional values. The returned address has exactly t.
+func (r Record) NativeField(key uint64) (t reflect.Type, address unsafe.Pointer, err error) {
+	defer func() {
+		if ex := recover(); ex != nil {
+			err = recoveredError("native field", ex)
+		}
+	}()
+	v := r.expanded()
+	if v.object == nil {
+		return nil, nil, fmt.Errorf("native field requires a non-nil native record")
+	}
+	f := v.plan.field(key)
+	return f.plan.typ, f.access.Address(v.object), nil
+}
+
+// TrySetNativeValue writes a modeled native property without creating an editor.
+// It keeps the editor's scalar conversion and string-ownership rules. Native
+// callers own persistence and change tracking, as for an ordinary struct write.
+func (r Record) TrySetNativeValue(step row2.Step, value values.Value) (err error) {
+	defer func() {
+		if ex := recover(); ex != nil {
+			err = recoveredError("native assignment", ex)
+		}
+	}()
+	v := r.expanded()
+	if v.object == nil {
+		return fmt.Errorf("native assignment requires a non-nil native record")
+	}
+	_, err = v.setNativePathValue([]row2.Step{step}, value, nil)
+	return err
 }

@@ -476,3 +476,16 @@ func Run() int { return both(N(10), N(20)) }`)
 		t.Fatalf("Run: %v, %v", out, err)
 	}
 }
+
+func TestAssertOnlyConcreteMethods(t *testing.T) {
+	vm := compileGoVM(t, `type T struct{}
+ func(T) M(){}
+ func asserted(x any)bool{_,ok:=x.(T);return ok}
+ func switched(x any)bool{switch x.(type){case T:return true};return false}
+ func Run()bool{return asserted(nil)||switched(nil)}
+ `)
+	var out [1]values.Value
+	if err := vm.Run(context.Background(), "Run", nil, out[:]); err != nil || out[0].R != 0 {
+		t.Fatal(out, err)
+	}
+}

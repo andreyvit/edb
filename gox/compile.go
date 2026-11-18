@@ -22,11 +22,17 @@ import (
 )
 
 type compiler struct {
-	syntax        []*ast.File
-	mappings      map[string][]evm.SourcePosition
-	originals     map[string]*token.File
-	outputMaps    map[string]*generatedMap
-	implicitCalls map[*ast.CallExpr]bool
+	syntheticPos      token.Pos
+	ambientCaptures   map[token.Pos]ambientCapture
+	importedOverrides map[string]map[string]argOverride
+	resolvedCalls     map[*ast.CallExpr]bool
+	argOverrides      map[token.Pos]argOverride
+	implicitTypes     []string
+	resolveErr        error
+	syntax            []*ast.File
+	mappings          map[string][]evm.SourcePosition
+	originals         map[string]*token.File
+	outputMaps        map[string]*generatedMap
 
 	fixedOperations map[ast.Stmt]int
 	componentCalls  map[*ast.CallExpr]bool
@@ -89,6 +95,11 @@ func hasMarkup(n *ast.BlockStmt) bool {
 		if _, ok := n.(*ast.FuncLit); ok {
 			return false
 		}
+		if assignment, ok := n.(*ast.AssignStmt); ok {
+			if call, ok := statementCall(assignment); ok && isIdent(call.Fun, "_goxMark") {
+				return false // Assigned XML calls store values; they emit no markup.
+			}
+		}
 		if call, ok := n.(*ast.CallExpr); ok && isIdent(call.Fun, "_goxMark") {
 			found = true
 		}
@@ -147,12 +158,21 @@ func clearPositions(node ast.Node) {
 	walk(reflect.ValueOf(node))
 }
 func (c *compiler) autoImports() {
-	names := map[string]string{"fmt": "fmt", "gox": "gox"}
+	names := map[string]string{"fmt": "fmt", "gox": "github.com/andreyvit/edb/gox"}
 	for _, name := range evm.StandardLibraryPaths() {
 		names[path.Base(name)] = name
 	}
 	for _, p := range c.packages {
 		names[path.Base(p.Path)] = p.Path
+	}
+	// Explicit imports already bind their local names, including unnamed imports.
+	for _, imp := range c.file.Imports {
+		importPath, _ := strconv.Unquote(imp.Path.Value)
+		name := path.Base(importPath)
+		if imp.Name != nil {
+			name = imp.Name.Name
+		}
+		delete(names, name)
 	}
 	used := map[string]bool{"gox": true}
 	ast.Inspect(c.file, func(n ast.Node) bool {
@@ -230,9 +250,6 @@ func (c *compiler) resolveCallsAndFields() bool {
 		if !ok || isIdent(call.Fun, "_goxMark") {
 			return true
 		}
-		if !c.implicitCalls[call] {
-			return true
-		}
 		t := c.info.TypeOf(call.Fun)
 		if t == nil {
 			return true
@@ -241,33 +258,11 @@ func (c *compiler) resolveCallsAndFields() bool {
 		if !ok {
 			return true
 		}
-		params := sig.Params()
-		scope := c.scope(call.Pos())
-		hasBuilder := false
-		if params.Len() > 0 && len(call.Args) > 0 {
-			if typ := c.info.TypeOf(call.Args[0]); typ != nil {
-				hasBuilder = types.AssignableTo(typ, params.At(0).Type())
-			}
+		updated, err := c.resolvePlainArguments(call, sig)
+		if err != nil {
+			c.resolveErr = err
 		}
-		if !hasBuilder && params.Len() > 0 && types.TypeString(params.At(0).Type(), func(p *types.Package) string { return p.Name() }) == "*gox.Builder" && len(call.Args) < params.Len() {
-			call.Args = append([]ast.Expr{ast.NewIdent(c.builderAt(call.Pos()))}, call.Args...)
-			changed = true
-		}
-		if sig.Variadic() {
-			return true
-		}
-		for len(call.Args) < params.Len() {
-			p := params.At(len(call.Args))
-			if p.Name() == "" {
-				break
-			}
-			_, obj := scope.LookupParent(p.Name(), call.Pos())
-			if obj == nil {
-				break
-			}
-			call.Args = append(call.Args, ast.NewIdent(p.Name()))
-			changed = true
-		}
+		changed = updated || changed
 		return true
 	})
 	return changed
@@ -311,6 +306,9 @@ func (c *compiler) op(op operation, args ...ast.Expr) ast.Stmt {
 		xs = append(xs, args...)
 	}
 	position := c.originalToken(op.position)
+	if op.kind == opMissing {
+		position = c.syntheticPosition()
+	}
 	function := sel("gox", fn)
 	function.X.(*ast.Ident).NamePos = position
 	function.Sel.NamePos = position
@@ -356,15 +354,26 @@ func (c *compiler) block(block *ast.BlockStmt, state *renderState) error {
 				literalErr = c.error(f.Pos(), "rendering functions must not return values")
 				return false
 			}
+			for _, param := range f.Type.Params.List {
+				if nodeString(param.Type) == "*gox.Builder" && (len(param.Names) == 0 || param.Names[0].Name == "_") {
+					literalErr = c.error(f.Pos(), "markup requires a named builder parameter")
+					return false
+				}
+			}
 			if c.loweredFuncs == nil {
 				c.loweredFuncs = map[*ast.FuncLit]bool{}
 			}
 			c.loweredFuncs[f] = true
 			nested := renderState{rendering: c.slotFuncs[f]}
 			outerTargets := c.branchTargets
+			outerBuilder := c.builder
+			if builder := findBuilder(f.Type); builder != "" {
+				c.builder = builder
+			}
 			c.branchTargets = nil
 			literalErr = c.block(f.Body, &nested)
 			c.branchTargets = outerTargets
+			c.builder = outerBuilder
 			if literalErr == nil && len(nested.tags) > 0 {
 				literalErr = c.error(f.Pos(), "unclosed local component")
 			}
@@ -580,12 +589,16 @@ func (c *compiler) markup(m markup, args []ast.Expr, s *renderState) ([]ast.Stmt
 		}
 		attributes := map[string]bool{}
 		for _, a := range m.attrs {
+			if a.keyArg != 0 {
+				return nil, Diagnostic{pos, "dynamic map keys require a component call"}
+			}
 			a.name = strings.ToLower(a.name)
 			if attributes[a.name] {
 				return nil, Diagnostic{pos, "duplicate attribute " + a.name}
 			}
 			attributes[a.name] = true
 			start := len(out)
+			attributeContext := s.context.Clone()
 			if a.name == "class" {
 				c.recordClassAttribute(a, args, pos)
 			}
@@ -640,6 +653,14 @@ func (c *compiler) markup(m markup, args []ast.Expr, s *renderState) ([]ast.Stmt
 				for _, stmt := range out[start:] {
 					if id, ok := c.fixedOperations[stmt]; ok && c.template.operations[id].kind == opAttrText {
 						value.WriteString(c.template.operations[id].text)
+					}
+				}
+				if m.name == "script" && a.name == "type" && !a.boolean {
+					// The HTML analyser needs the whole MIME type and closing
+					// quote together to select the script content context.
+					s.context = attributeContext
+					if _, err := s.context.Text(prefix + value.String() + "\""); err != nil {
+						return nil, Diagnostic{pos, err.Error()}
 					}
 				}
 				out = append(out[:start], c.op(operation{kind: opSetAttr, name: a.name, text: value.String(), boolean: a.boolean, position: pos}))
@@ -745,7 +766,7 @@ func (c *compiler) output(expr ast.Expr, s *renderState) ([]ast.Stmt, error) {
 	}
 	if call, ok := expr.(*ast.CallExpr); ok {
 		if tuple, ok := t.(*types.Tuple); ok && tuple.Len() == 0 {
-			if !s.context.IsText() {
+			if !s.context.IsText() && !s.context.IsRCDATA() {
 				return nil, c.error(expr.Pos(), "rendering calls require HTML text context")
 			}
 			return c.guardedCall(expr), nil
@@ -753,7 +774,7 @@ func (c *compiler) output(expr ast.Expr, s *renderState) ([]ast.Stmt, error) {
 		if t == nil {
 			if ft := c.info.TypeOf(call.Fun); ft != nil {
 				if sig, ok := ft.Underlying().(*types.Signature); ok && sig.Results().Len() == 0 {
-					if !s.context.IsText() {
+					if !s.context.IsText() && !s.context.IsRCDATA() {
 						return nil, c.error(expr.Pos(), "rendering calls require HTML text context")
 					}
 					return c.guardedCall(expr), nil

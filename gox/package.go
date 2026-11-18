@@ -11,6 +11,7 @@ import (
 	"maps"
 	"path"
 	"slices"
+	"strings"
 
 	"github.com/andreyvit/edb/evm"
 	"github.com/andreyvit/edb/evm/evmcompiler"
@@ -35,39 +36,76 @@ func (options Options) CompileFiles(entry string, sources map[string]string, pac
 }
 
 func (options Options) compileSources(entry string, sources map[string]string, packages ...evm.Package) (*Template, error) {
+	result, err := options.preprocessSources(entry, sources, packages...)
+	if err != nil {
+		return nil, err
+	}
+	return result.Compile()
+}
+
+func (options Options) preprocessSources(entry string, sources map[string]string, packages ...evm.Package) (*Preprocessed, error) {
 	if options.Format > CSSFormat {
 		return nil, fmt.Errorf("invalid output format")
 	}
 	c := &compiler{
-		files:    token.NewFileSet(),
-		mappings: map[string][]evm.SourcePosition{}, originals: map[string]*token.File{},
-		outputMaps: map[string]*generatedMap{}, implicitCalls: map[*ast.CallExpr]bool{},
-		packages: append(slices.Clone(packages), runtimePackage()),
-		template: &Template{sources: maps.Clone(sources), format: options.Format, GeneratedSources: map[string]string{}},
+		implicitTypes: options.ImplicitTypes,
+		files:         token.NewFileSet(),
+		mappings:      map[string][]evm.SourcePosition{}, originals: map[string]*token.File{},
+		outputMaps: map[string]*generatedMap{},
+		packages:   append(slices.Clone(packages), runtimePackage()),
+		template:   &Template{sources: maps.Clone(sources), format: options.Format, GeneratedSources: map[string]string{}},
 	}
 	keys := slices.Sorted(maps.Keys(sources))
 	if len(keys) == 0 {
 		return nil, fmt.Errorf("a source file is required")
 	}
-	pkgName := "plugin"
-	for _, name := range keys {
-		var scan scanner.Scanner
-		source := sources[name]
-		scan.Init(token.NewFileSet().AddFile(name, -1, len(source)), []byte(source), nil, 0)
-		if _, kind, _ := scan.Scan(); kind == token.PACKAGE {
-			_, _, pkgName = scan.Scan()
-			break
-		}
-	}
 	total := 0
-	for _, name := range keys {
-		source := sources[name]
-		if name == "_gox_helpers.go" {
-			return nil, fmt.Errorf("%s is reserved for GoX helpers", name)
-		}
+	for _, source := range sources {
 		total += len(source)
 		if total > evmcompiler.MaxSourceSize {
 			return nil, fmt.Errorf("combined GoX sources exceed %d bytes", evmcompiler.MaxSourceSize)
+		}
+	}
+	c.template.files = make(map[string]File)
+	c.template.functionFiles = make(map[string]string)
+	prepared := maps.Clone(sources)
+	for _, name := range keys {
+		if path.Ext(name) != ".gox" {
+			continue
+		}
+		raw, body, err := SplitFrontmatter(name, sources[name])
+		if err != nil {
+			return nil, err
+		}
+		file := File{Filename: name, Name: strings.TrimSuffix(path.Base(name), ".gox")}
+		if raw != nil {
+			value, err := options.parseFrontmatter(name, raw)
+			if err != nil {
+				return nil, err
+			}
+			file.Frontmatter, file.HasFrontmatter = value, true
+			prepared[name] = blankFrontmatter(sources[name], body)
+		}
+		c.template.files[name] = file
+	}
+	pkgName := "plugin"
+	if options.AllowMissingPackage {
+		for _, name := range keys {
+			var scan scanner.Scanner
+			source := prepared[name]
+			scan.Init(token.NewFileSet().AddFile(name, -1, len(source)), []byte(source), nil, 0)
+			if _, kind, _ := scan.Scan(); kind == token.PACKAGE {
+				if _, kind, name := scan.Scan(); kind == token.IDENT {
+					pkgName = name
+					break
+				}
+			}
+		}
+	}
+	for _, name := range keys {
+		source := prepared[name]
+		if name == "_gox_helpers.go" || name == syntheticFilename {
+			return nil, fmt.Errorf("%s is reserved for GoX helpers", name)
 		}
 		generated := source
 		var mapping []int
@@ -99,9 +137,7 @@ func (options Options) compileSources(entry string, sources map[string]string, p
 			}
 			positions = mapped
 		}
-		var scan scanner.Scanner
-		scan.Init(token.NewFileSet().AddFile(name, -1, len(generated)), []byte(generated), nil, 0)
-		if _, kind, _ := scan.Scan(); kind != token.PACKAGE {
+		if options.AllowMissingPackage && !hasPackageClause(name, generated) {
 			prefix := "package " + pkgName + "\n"
 			generated = prefix + generated
 			positions = append(make([]evm.SourcePosition, len(prefix)), positions...)
@@ -117,6 +153,14 @@ func (options Options) compileSources(entry string, sources map[string]string, p
 			f, ok := d.(*ast.FuncDecl)
 			if !ok || f.Body == nil {
 				continue
+			}
+			if file, ok := c.template.files[name]; ok && f.Recv == nil && f.Name.Name != "init" && f.Name.Name != "_" {
+				file.Functions = append(file.Functions, f.Name.Name)
+				c.template.files[name] = file
+				c.template.functionFiles[f.Name.Name] = name
+			}
+			if err := c.collectArgDirectives(f); err != nil {
+				return nil, err
 			}
 			builder := findBuilder(f.Type)
 			if hasMarkup(f.Body) && builder == "" {
@@ -139,11 +183,19 @@ func (options Options) compileSources(entry string, sources map[string]string, p
 			if f.Recv != nil {
 				continue
 			}
+			if c.template.FunctionParameters == nil {
+				c.template.FunctionParameters = make(map[string][]Parameter)
+			}
+			for _, field := range f.Type.Params.List[1:] {
+				for _, id := range field.Names {
+					c.template.FunctionParameters[f.Name.Name] = append(c.template.FunctionParameters[f.Name.Name], Parameter{Name: id.Name, Type: nodeString(field.Type)})
+				}
+			}
 			if f.Name.Name == entry || name == entry && c.template.Entry == "" {
 				c.template.Entry = f.Name.Name
 				for _, field := range f.Type.Params.List[1:] {
 					for _, id := range field.Names {
-						c.template.Parameters = append(c.template.Parameters, Parameter{id.Name, nodeString(field.Type)})
+						c.template.Parameters = append(c.template.Parameters, Parameter{Name: id.Name, Type: nodeString(field.Type)})
 					}
 				}
 			}
@@ -158,10 +210,7 @@ func (options Options) compileSources(entry string, sources map[string]string, p
 	}
 	// Helpers occupy their own file, so normal Go imports remain file-local.
 	helper, err := parser.ParseFile(c.files, "_gox_helpers.go", "package "+c.syntax[0].Name.Name+`
-import "gox"
 func _goxMark(id int, args ...any) {}
-func class(b *gox.Builder, value string) { gox.Class(b, value) }
-func attr(b *gox.Builder, name string, value any) { gox.Attr(b, name, value) }
 `, parser.SkipObjectResolution)
 	if err != nil {
 		return nil, err
@@ -181,9 +230,11 @@ func attr(b *gox.Builder, name string, value any) { gox.Attr(b, name, value) }
 				continue
 			}
 			c.file = file
-			c.markImplicitCalls()
 			changed = c.pipelines() || changed
 			changed = c.resolveCallsAndFields() || changed
+			if c.resolveErr != nil {
+				return nil, c.resolveErr
+			}
 		}
 		if changed {
 			continue
@@ -207,6 +258,10 @@ func attr(b *gox.Builder, name string, value any) { gox.Attr(b, name, value) }
 	if c.info == nil {
 		return nil, err
 	}
+	if err := c.validateAmbientDeclarations(); err != nil {
+		return nil, err
+	}
+	c.captureParameters()
 	for _, file := range c.syntax {
 		c.file = file
 		if file != helper {
@@ -256,6 +311,29 @@ func attr(b *gox.Builder, name string, value any) { gox.Attr(b, name, value) }
 		c.template.GeneratedSources[name+".go"] = output.String()
 		c.template.GeneratedSource += output.String() + "\n"
 	}
+	// Final type checking belongs to preprocessing; SSA and bytecode do not.
+	loweredFiles := token.NewFileSet()
+	var lowered []*ast.File
+	for _, name := range slices.Sorted(maps.Keys(c.template.GeneratedSources)) {
+		source := withoutLineDirectives(c.template.GeneratedSources[name])
+		file, parseErr := parser.ParseFile(loweredFiles, name, source, parser.SkipObjectResolution)
+		if parseErr != nil {
+			return nil, parseErr
+		}
+		lowered = append(lowered, file)
+	}
+	if _, _, err := evmcompiler.AnalyzeFiles(loweredFiles, lowered, c.packages...); err != nil {
+		return nil, c.remapCompileError(err)
+	}
+	return &Preprocessed{GeneratedSources: c.template.GeneratedSources, compiler: c}, nil
+}
+
+// Compile validates the lowered Go and emits EVM bytecode, retaining the rendering plan.
+func (p *Preprocessed) Compile() (*Template, error) {
+	c := *p.compiler
+	tmpl := *c.template
+	c.template = &tmpl
+	c.outputMaps = map[string]*generatedMap{}
 	module, err := evmcompiler.CompileFiles(c.template.GeneratedSources, c.packages...)
 	if err != nil {
 		return nil, c.remapCompileError(err)
@@ -267,43 +345,6 @@ func attr(b *gox.Builder, name string, value any) { gox.Attr(b, name, value) }
 
 // Mark calls while the original element and fragment boundaries still exist.
 // Statements outside them retain ordinary Go argument checking.
-func (c *compiler) markImplicitCalls() {
-	for _, d := range c.file.Decls {
-		f, ok := d.(*ast.FuncDecl)
-		if !ok || f.Body == nil {
-			continue
-		}
-		depth := 0
-		ast.Inspect(f.Body, func(n ast.Node) bool {
-			call, ok := n.(*ast.CallExpr)
-			if !ok {
-				return true
-			}
-			if m, yes := c.marker(call); yes {
-				if _, _, component := c.resolveComponent(m.name, call.Pos()); component {
-					m.void = m.selfClosing
-				}
-				for _, arg := range call.Args[1:] {
-					ast.Inspect(arg, func(n ast.Node) bool {
-						if call, ok := n.(*ast.CallExpr); ok {
-							c.implicitCalls[call] = true
-						}
-						return true
-					})
-				}
-				if m.kind == markupOpen && !m.void {
-					depth++
-				} else if m.kind == markupClose {
-					depth--
-				}
-			} else if depth > 0 {
-				c.implicitCalls[call] = true
-			}
-			return true
-		})
-	}
-}
-
 type generatedMap struct {
 	file  *token.File
 	files *token.FileSet
@@ -339,9 +380,12 @@ func (c *compiler) generatedPosition(pos evm.SourcePosition) evm.SourcePosition 
 	}
 	offset = min(len(source), offset+max(0, pos.Column-1))
 	p := m.files.PositionFor(m.file.Pos(offset), true)
+	if p.Filename == syntheticFilename {
+		return evm.SourcePosition{}
+	}
 	if original := c.originals[p.Filename]; original != nil && p.Line > 0 && p.Line <= original.LineCount() {
 		offset := original.Offset(original.LineStart(p.Line)) + max(0, p.Column-1)
-		if positions := c.mappings[p.Filename]; offset < len(positions) && positions[offset].File != "" {
+		if positions := c.mappings[p.Filename]; offset >= 0 && offset < len(positions) {
 			return positions[offset]
 		}
 	}

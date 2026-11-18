@@ -29,7 +29,7 @@ func (m FieldMap) resolve(t reflect.Type, model *Model) []NativeField {
 }
 
 // Projection binds properties to a Go struct or its MessagePack representation.
-// It does not implement the row2 codec: the model may omit stored Go fields.
+// It does not provide a full row2 storage codec: the model may omit stored Go fields.
 type Projection struct{ root *nativePlan }
 
 // Project shares default projections (nil fields) by Go type and model.
@@ -511,8 +511,21 @@ func (e *Editor) setPathValue(path []row2.Step, x values.Value, w *row2.Writer) 
 		e.touch()
 		return nil
 	}
+	changed, err := e.view.setNativePathValue(path, x, func() {
+		if len(path) == 1 {
+			e.detachChild(path[0].Key)
+			e.detachCollection(path[0].Key)
+		}
+	})
+	if changed {
+		e.touch()
+	}
+	return err
+}
+
+func (view recordView) setNativePathValue(path []row2.Step, x values.Value, beforeWrite func()) (bool, error) {
 	// Check and convert before creating a previously nil parent.
-	p := e.view.plan
+	p := view.plan
 	for _, s := range path {
 		for p.kind == nativePointer || p.kind == nativeOption {
 			p = p.elem
@@ -524,7 +537,7 @@ func (e *Editor) setPathValue(path []row2.Step, x values.Value, w *row2.Writer) 
 		leaf = leaf.elem
 	}
 	if leaf.kind >= nativeObject && leaf.kind <= nativeList && !leaf.whole(make(map[*nativePlan]bool)) {
-		return fmt.Errorf("cannot replace an aggregate containing unexposed fields; assign its properties")
+		return false, fmt.Errorf("cannot replace an aggregate containing unexposed fields; assign its properties")
 	}
 	present := !(x.R == 0) || path[len(path)-1].Options&row2.Present != 0
 	assigned, scalar := scalarAssignment(p, x)
@@ -533,15 +546,15 @@ func (e *Editor) setPathValue(path []row2.Step, x values.Value, w *row2.Writer) 
 		p.read(val, x, present, 0)
 		assigned = nativeAssignment(p, val)
 	}
-	current := e.view
+	current := view
 	for _, s := range path[:len(path)-1] {
 		f := current.plan.field(s.Key)
 		cp, cv, ok := unwrapForEdit(f.plan, f.access.Get(current.object), f.access.Address(current.object), present)
 		if !ok {
-			return nil
+			return false, nil
 		}
 		if cp.kind != nativeObject {
-			return row2.ErrKind
+			return false, row2.ErrKind
 		}
 		current = recordView{plan: cp, object: cv.P}
 	}
@@ -550,10 +563,10 @@ func (e *Editor) setPathValue(path []row2.Step, x values.Value, w *row2.Writer) 
 		old := f.access.Get(current.object)
 		if p.kind == nativeString {
 			if old.AsString() == assigned.AsString() {
-				return nil
+				return false, nil
 			}
 		} else if old == assigned {
-			return nil
+			return false, nil
 		}
 	} else if len(path) == 1 && p.typ.Comparable() {
 		before := reflect.NewAt(p.typ, f.access.Address(current.object)).Elem()
@@ -561,17 +574,15 @@ func (e *Editor) setPathValue(path []row2.Step, x values.Value, w *row2.Writer) 
 		// Compare using the same shared assignment carrier, including pointers.
 		storeAssigned(p, after, assigned)
 		if before.Equal(after) {
-			return nil
+			return false, nil
 		}
 	}
 	if scalar && p.kind == nativeString {
 		assigned = values.String(strings.Clone(assigned.AsString()))
 	}
-	if len(path) == 1 {
-		e.detachChild(path[0].Key)
-		e.detachCollection(path[0].Key)
+	if beforeWrite != nil {
+		beforeWrite()
 	}
 	f.access.Set(current.object, assigned)
-	e.touch()
-	return nil
+	return true, nil
 }

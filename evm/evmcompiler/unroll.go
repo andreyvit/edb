@@ -66,6 +66,18 @@ func (f *lowerer) unroll(header, body, latch *ssa.BasicBlock, cmp, add *ssa.BinO
 			return
 		}
 	}
+	// The constant entry test is now proven true. Its unused exit is not a
+	// source branch: the straight-line expansion accounts for every iteration.
+	// Keep raw instruction coverage, but exclude this compiler-only guard.
+	for _, patch := range f.branches {
+		if patch.pc >= f.labels[header.Index] && patch.pc < entry {
+			op := f.code.Code[patch.pc].Op()
+			if op == evm.OpJz || op == evm.OpJnz {
+				f.code.Positions[patch.pc] = evm.SourcePosition{}
+			}
+		}
+	}
+
 	// This fence also excludes calls, pointers, traps and branch patches.
 	words := slices.Clone(f.code.Code[entry:pc])
 	positions := slices.Clone(f.code.Positions[entry:pc])

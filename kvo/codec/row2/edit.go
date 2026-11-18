@@ -111,7 +111,10 @@ func (e *Editor) SetWithWriter(path []Step, value values.Value, enc Encoding, w 
 	if len(path) == 0 {
 		panic(ErrKind)
 	}
-	if enc != Data && (!(value.R == 0) || path[len(path)-1].Options&Present != 0) {
+	if enc == Timestamp && value.P != nil && value.R != 12 {
+		value = values.Time(value.AsTime())
+	}
+	if enc != Data && value.P == nil && (!(value.R == 0) || path[len(path)-1].Options&Present != 0) {
 		if off, ok := e.cell(path); ok {
 			if !e.owned {
 				e.view = Trusted(slices.Clone(e.view.Raw()))

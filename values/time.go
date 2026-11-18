@@ -4,6 +4,7 @@ import (
 	"encoding/binary"
 	"reflect"
 	"time"
+	"unsafe"
 )
 
 // The one nanosecond whose shifted word would collide with the zero-time
@@ -31,7 +32,40 @@ func Time(t time.Time) Value {
 	binary.BigEndian.PutUint64(b[4:], uint64(t.Unix()))
 	return Bytes(b)
 }
+
+// nativeTimeTag cannot be a byte-slice length. Its payload is an immutable
+// copy of the full Go value, including location and monotonic clock data.
+const nativeTimeTag = ^uint64(0)
+
+// NativeTime preserves Go value semantics. Canonical UTC values keep the
+// compact timestamp encoding; all other values retain a full native copy.
+func NativeTime(t time.Time) Value {
+	if t == t.UTC() {
+		return Time(t)
+	}
+	p := new(time.Time)
+	*p = t
+	return Value{R: nativeTimeTag, P: unsafe.Pointer(p)}
+}
+
+// NativeTimeAllocBytes reports the allocation made by NativeTime.
+func NativeTimeAllocBytes(t time.Time) uint64 {
+	if t != t.UTC() {
+		return uint64(unsafe.Sizeof(t))
+	}
+	if t.IsZero() {
+		return 0
+	}
+	if n := t.UnixNano(); time.Unix(0, n).Equal(t) {
+		return 0
+	}
+	return 12
+}
+
 func (v Value) AsTime() time.Time {
+	if v.P != nil && v.R == nativeTimeTag {
+		return *(*time.Time)(v.P)
+	}
 	if v.P == nil {
 		if v.R == 0 {
 			return time.Time{}
@@ -56,7 +90,7 @@ func TimeCodec() Codec[time.Time] {
 }
 
 var TimeType = NewOwnedType("time.Time", Pair, func(v Value, b OwnershipBudget) (Value, error) {
-	if v.P == nil {
+	if v.P == nil || v.R == nativeTimeTag {
 		return v, nil
 	}
 	if err := b.ChargeAllocation(v.R); err != nil {
@@ -64,3 +98,12 @@ var TimeType = NewOwnedType("time.Time", Pair, func(v Value, b OwnershipBudget) 
 	}
 	return Bytes(append([]byte(nil), v.AsBytes()...)), nil
 })
+
+// NativeTimeAddress returns the immutable native payload, or nil for compact
+// instants. Callers may read or copy it, but must never mutate it.
+func (v Value) NativeTimeAddress() unsafe.Pointer {
+	if v.R == nativeTimeTag {
+		return v.P
+	}
+	return nil
+}

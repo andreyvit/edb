@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"math"
+	"math/bits"
 	"slices"
 	"strconv"
 	"strings"
@@ -18,7 +19,7 @@ import (
 // and slices are JSON arrays. The byte limit also bounds expansion of shared
 // subtrees. Unsupported types and cycles fail without exposing VM pointers.
 func (p *Program) EncodeJSON(ctx context.Context, v values.Value, limit int) (json.RawMessage, error) {
-	w := jsonValueWriter{ctx: ctx, types: p.typeShapes, limit: limit}
+	w := jsonValueWriter{program: p, ctx: ctx, types: p.typeShapes, limit: limit}
 	if _, err := w.dynamic(v, 0); err != nil {
 		return nil, err
 	}
@@ -27,12 +28,16 @@ func (p *Program) EncodeJSON(ctx context.Context, v values.Value, limit int) (js
 
 // EncodeJSON encodes an any argument from this invocation.
 func (c *Call) EncodeJSON(v values.Value, limit int) (json.RawMessage, error) {
-	return c.program.EncodeJSON(c.Context, v, limit)
+	w := jsonValueWriter{call: c, ctx: c.Context, types: c.program.typeShapes, limit: limit, charge: c.ChargeAllocation}
+	if _, err := w.dynamic(v, 0); err != nil {
+		return nil, err
+	}
+	return w.data, nil
 }
 
 // EncodeJSONObject encodes a statically typed map[string]any argument.
 func (c *Call) EncodeJSONObject(v values.Value, limit int) (json.RawMessage, error) {
-	w := jsonValueWriter{ctx: c.Context, types: c.program.typeShapes, limit: limit}
+	w := jsonValueWriter{call: c, ctx: c.Context, types: c.program.typeShapes, limit: limit}
 	s := values.Shape{Kind: values.MapKind, Key: &values.Shape{Kind: values.StringKind}, Elem: &values.Shape{Kind: values.InterfaceKind}}
 	if _, err := w.value(&s, v, 0); err != nil {
 		return nil, err
@@ -44,14 +49,26 @@ func (c *Call) EncodeJSONObject(v values.Value, limit int) (json.RawMessage, err
 // Numbers are json.Number, preserving the encoder's exact spelling and precision.
 // The limit is the equivalent JSON byte length, including escaped strings.
 func (p *Program) JSONValue(ctx context.Context, v values.Value, limit int) (any, error) {
-	w := jsonValueWriter{ctx: ctx, types: p.typeShapes, limit: limit, mode: jsonMaterialize}
+	w := jsonValueWriter{program: p, ctx: ctx, types: p.typeShapes, limit: limit, mode: jsonMaterialize}
 	return w.dynamic(v, 0)
 }
 
 // JSONValue also meters the materialized tree against this invocation's budget.
 func (c *Call) JSONValue(v values.Value, limit int) (any, error) {
-	w := jsonValueWriter{ctx: c.Context, types: c.program.typeShapes, limit: limit, mode: jsonMaterialize, charge: c.ChargeAllocation}
+	w := jsonValueWriter{call: c, ctx: c.Context, types: c.program.typeShapes, limit: limit, mode: jsonMaterialize, charge: c.ChargeAllocation}
 	return w.dynamic(v, 0)
+}
+
+// JSONValueWithSize materializes an any value and reports its equivalent JSON
+// byte length. Streaming output consumers can share one limit across values
+// without serializing the materialized tree a second time.
+func (c *Call) JSONValueWithSize(v values.Value, limit int) (any, int, error) {
+	w := jsonValueWriter{call: c, ctx: c.Context, types: c.program.typeShapes, limit: limit, mode: jsonMaterialize, charge: c.ChargeAllocation}
+	out, err := w.dynamic(v, 0)
+	if err != nil {
+		return nil, 0, err
+	}
+	return out, w.used, nil
 }
 
 type jsonConversionMode uint8
@@ -68,14 +85,33 @@ func (m jsonConversionMode) String() string {
 	return "encode"
 }
 
+// Standalone JSON conversion has no invocation budget. Bound temporary native
+// collection snapshots by the requested output size, in addition to its byte cap.
+func (p *Program) jsonConversionCall(ctx context.Context, limit int) *Call {
+	hi, bytes := bits.Mul64(uint64(max(limit, 0)), 128)
+	if hi != 0 {
+		bytes = math.MaxUint64
+	}
+	return &Call{Context: ctx, program: p, budget: &executionBudget{ctx: ctx, limits: Limits{AllocationBytes: bytes, Allocations: uint64(max(limit, 0)) + 1}}}
+}
+
+func (w *jsonValueWriter) nativeCall() *Call {
+	if w.call == nil {
+		w.call = w.program.jsonConversionCall(w.ctx, w.limit)
+	}
+	return w.call
+}
+
 type jsonValueWriter struct {
-	ctx    context.Context
-	types  *values.TypeTable
-	limit  int
-	data   []byte
-	used   int
-	mode   jsonConversionMode
-	charge func(uint64) error
+	program *Program
+	call    *Call
+	ctx     context.Context
+	types   *values.TypeTable
+	limit   int
+	data    []byte
+	used    int
+	mode    jsonConversionMode
+	charge  func(uint64) error
 }
 
 var errJSONSize = errors.New("JSON exceeds output byte limit")
@@ -231,20 +267,29 @@ func (w *jsonValueWriter) value(s *values.Shape, v values.Value, depth int) (any
 		if err := w.append([]byte("{")); err != nil {
 			return nil, err
 		}
-		m := (*values.Map)(v.P)
-		if m.Len() > (w.limit-w.used)/4 {
+		n := mapLength(s, v)
+		if n > (w.limit-w.used)/4 {
 			return nil, errJSONSize
 		}
-		if err := w.allocate(uint64(m.Len()) * 8); err != nil {
-			return nil, err
-		}
-		entries := make([]*values.MapEntry, 0, m.Len())
-		for _, e := range m.Entries() {
-			if err := w.ctx.Err(); err != nil {
+		var entries []*values.MapEntry
+		if s.Native != nil && s.Native.Map != nil {
+			var err error
+			entries, err = w.nativeCall().mapEntries(s, v)
+			if err != nil {
 				return nil, err
 			}
-			if e.Live {
-				entries = append(entries, e)
+		} else {
+			if err := w.allocate(uint64(n) * 8); err != nil {
+				return nil, err
+			}
+			entries = make([]*values.MapEntry, 0, n)
+			for _, e := range (*values.Map)(v.P).Entries() {
+				if err := w.ctx.Err(); err != nil {
+					return nil, err
+				}
+				if e.Live {
+					entries = append(entries, e)
+				}
 			}
 		}
 		// Also preserve duplicate-key resolution after invalid UTF-8 keys are
@@ -252,10 +297,10 @@ func (w *jsonValueWriter) value(s *values.Shape, v values.Value, depth int) (any
 		slices.SortFunc(entries, func(a, b *values.MapEntry) int { return strings.Compare(a.Key.AsString(), b.Key.AsString()) })
 		var out map[string]any
 		if w.mode == jsonMaterialize {
-			if err := w.allocate(64 + uint64(m.Len())*128); err != nil {
+			if err := w.allocate(64 + uint64(n)*128); err != nil {
 				return nil, err
 			}
-			out = make(map[string]any, m.Len())
+			out = make(map[string]any, n)
 		}
 		first := true
 		for _, e := range entries {
@@ -290,7 +335,7 @@ func (w *jsonValueWriter) value(s *values.Shape, v values.Value, depth int) (any
 	case values.ArrayKind, values.SliceKind:
 		n := s.Len
 		if s.Kind == values.SliceKind {
-			if v.P == nil {
+			if v.SliceData() == nil {
 				return nil, w.append([]byte("null"))
 			}
 			n = uint64(v.SliceLen())
@@ -314,7 +359,16 @@ func (w *jsonValueWriter) value(s *values.Shape, v values.Value, depth int) (any
 					return nil, err
 				}
 			}
-			child := s.Elem.Stored(values.CellAt(v.P, i*s.Elem.Cells))
+			child := values.Value{}
+			if s.Kind == values.SliceKind {
+				var err error
+				child, err = w.nativeCall().collectionElement(s, v, i)
+				if err != nil {
+					return nil, err
+				}
+			} else {
+				child = s.Elem.Stored(values.CellAt(v.P, i*s.Elem.Cells))
+			}
 			value, err := w.value(s.Elem, child, depth+1)
 			if err != nil {
 				return nil, err

@@ -63,7 +63,7 @@ func (c *typedCompiler) discoverFunctions(prog *ssa.Program, file *ast.File, inf
 			return
 		}
 		obj, _ := fn.Object().(*types.Func)
-		b, ok := c.env.natives[obj]
+		b, _, ok := c.nativeBindingFor(fn)
 		if !ok || b.function == nil {
 			return
 		}
@@ -73,6 +73,10 @@ func (c *typedCompiler) discoverFunctions(prog *ssa.Program, file *ast.File, inf
 			}
 			seenHostTypes[t] = true
 			gt, err := c.env.goType(t, obj.Pkg())
+			if err == nil {
+				// Dynamic results need complete layouts and method sets, not only identities.
+				_, err = c.env.Import(obj.Pkg().Path())
+			}
 			if err != nil {
 				c.fail(fn.Pos(), "%v", err)
 				continue
@@ -81,7 +85,7 @@ func (c *typedCompiler) discoverFunctions(prog *ssa.Program, file *ast.File, inf
 			formatCandidates = append(formatCandidates, gt)
 			set := prog.MethodSets.MethodSet(gt)
 			for i := 0; i < set.Len(); i++ {
-				fn := prog.MethodValue(set.At(i))
+				fn := c.methodValue(prog, set.At(i))
 				add(fn)
 				addHost(fn)
 			}
@@ -100,7 +104,7 @@ func (c *typedCompiler) discoverFunctions(prog *ssa.Program, file *ast.File, inf
 		hostTypes = append(hostTypes, t)
 		set := prog.MethodSets.MethodSet(t)
 		for i := 0; i < set.Len(); i++ {
-			fn := prog.MethodValue(set.At(i))
+			fn := c.methodValue(prog, set.At(i))
 			add(fn)
 			addHost(fn)
 		}
@@ -121,6 +125,24 @@ func (c *typedCompiler) discoverFunctions(prog *ssa.Program, file *ast.File, inf
 		}
 	}
 	// Entry arguments have no producing host call from which to discover their methods.
+	for _, fn := range roots {
+		if fn.Signature.Recv() != nil {
+			continue
+		}
+		for i := 0; i < fn.Signature.Params().Len(); i++ {
+			t := fn.Signature.Params().At(i).Type()
+			if _, ok := t.Underlying().(*types.Interface); ok {
+				continue
+			}
+			hostTypes = append(hostTypes, t)
+			set := prog.MethodSets.MethodSet(t)
+			for j := 0; j < set.Len(); j++ {
+				method := c.methodValue(prog, set.At(j))
+				add(method)
+				addHost(method)
+			}
+		}
+	}
 	for _, pkg := range c.pkg.Pkg.Imports() {
 		if decl := c.env.packages[pkg.Path()]; decl != nil {
 			for _, t := range decl.EntryTypes {
@@ -132,7 +154,7 @@ func (c *typedCompiler) discoverFunctions(prog *ssa.Program, file *ast.File, inf
 				hostTypes = append(hostTypes, gt)
 				set := prog.MethodSets.MethodSet(gt)
 				for i := 0; i < set.Len(); i++ {
-					fn := prog.MethodValue(set.At(i))
+					fn := c.methodValue(prog, set.At(i))
 					add(fn)
 					addHost(fn)
 				}
@@ -146,11 +168,20 @@ func (c *typedCompiler) discoverFunctions(prog *ssa.Program, file *ast.File, inf
 		}
 		for _, block := range queue[n].Blocks {
 			for _, ins := range block.Instrs {
-				if mi, ok := ins.(*ssa.MakeInterface); ok {
-					formatCandidates = append(formatCandidates, mi.X.Type())
-					set := prog.MethodSets.MethodSet(mi.X.Type())
+				var concrete types.Type
+				switch ins := ins.(type) {
+				case *ssa.MakeInterface:
+					concrete = ins.X.Type()
+				case *ssa.TypeAssert:
+					if _, isInterface := ins.AssertedType.Underlying().(*types.Interface); !isInterface {
+						concrete = ins.AssertedType
+					}
+				}
+				if concrete != nil {
+					formatCandidates = append(formatCandidates, concrete)
+					set := prog.MethodSets.MethodSet(concrete)
 					for i := 0; i < set.Len(); i++ {
-						fn := prog.MethodValue(set.At(i))
+						fn := c.methodValue(prog, set.At(i))
 						add(fn)
 						addHost(fn)
 					}
@@ -197,7 +228,7 @@ func (c *typedCompiler) target(f *ssa.Function, pos token.Pos) (evm.FunctionRef,
 		c.fail(pos, "unknown function %s", f)
 		return evm.FunctionRef{}, evm.Signature{}, false
 	}
-	binding, ok := c.env.natives[obj.(*types.Func)]
+	binding, typeArgs, ok := c.nativeBindingFor(f)
 	if ok {
 		key, external := binding.key, binding.function
 		if external == nil {
@@ -215,10 +246,21 @@ func (c *typedCompiler) target(f *ssa.Function, pos token.Pos) (evm.FunctionRef,
 		}
 		sig := evm.Signature{Params: slices.Clone(external.Signature.Params), Results: slices.Clone(external.Signature.Results)}
 		idx, ok := c.imports[key]
+		if len(typeArgs) != 0 {
+			ok = false
+			for i, imp := range c.module.Imports {
+				if imp.Package == key.pkg && imp.Name == key.name && imp.Receiver == key.receiver && slices.Equal(imp.TypeArgs, typeArgs) {
+					idx, ok = uint32(i), true
+					break
+				}
+			}
+		}
 		if !ok {
 			idx = uint32(len(c.module.Imports))
-			c.imports[key] = idx
-			c.module.Imports = append(c.module.Imports, evm.Import{Package: key.pkg, Name: key.name, Receiver: key.receiver, Signature: sig, Ownership: external.Ownership.Clone()})
+			if len(typeArgs) == 0 {
+				c.imports[key] = idx
+			}
+			c.module.Imports = append(c.module.Imports, evm.Import{TypeArgs: typeArgs, Package: key.pkg, Name: key.name, Receiver: key.receiver, Signature: sig, Ownership: external.Ownership.Clone()})
 		}
 		return evm.FunctionRef{Native: true, Index: idx}, sig, true
 	}
@@ -281,8 +323,8 @@ func (f *lowerer) directOpcode(call *ssa.Call) evm.Opcode {
 			return 0
 		}
 	}
-	obj, _ := fn.Object().(*types.Func)
-	n := f.c.env.natives[obj].function
+	binding, _, _ := f.c.nativeBindingFor(fn)
+	n := binding.function
 	if n == nil {
 		return 0
 	}
@@ -316,8 +358,8 @@ func (f *lowerer) forwardedHost(fn *ssa.Function) *ssa.Function {
 	if target == nil || target.Signature.Results().Len() != 0 {
 		return nil
 	}
-	obj, _ := target.Object().(*types.Func)
-	if n := f.c.env.natives[obj].function; n != nil && n.Direct.Op != 0 {
+	binding, _, _ := f.c.nativeBindingFor(target)
+	if n := binding.function; n != nil && n.Direct.Op != 0 {
 		return target
 	}
 	return nil
@@ -469,4 +511,13 @@ func (f *lowerer) emitCall(call *ssa.Call) {
 			f.outMove(results.Slots[j], r, true)
 		}
 	}
+}
+
+// Record-property address methods are compiler intrinsics, not callable
+// methods. In particular, do not ask SSA to build promoted wrappers for them.
+func (c *typedCompiler) methodValue(prog *ssa.Program, selection *types.Selection) *ssa.Function {
+	if _, intrinsic := c.env.recordMethods[selection.Obj().(*types.Func)]; intrinsic {
+		return nil
+	}
+	return prog.MethodValue(selection)
 }

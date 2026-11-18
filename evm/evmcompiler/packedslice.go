@@ -34,6 +34,9 @@ func (f *lowerer) findPackedSlices() map[ssa.Value]bool {
 			if root == nil || done[root] {
 				continue
 			}
+			if s := f.shape(types.NewSlice(elem)); s.Native != nil && s.Native.Slice != nil {
+				continue
+			}
 			if f.shape(elem).Type.Repr() == values.Pair {
 				continue // Tagged native pointers need both banks in each element.
 			}

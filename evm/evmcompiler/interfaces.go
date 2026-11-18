@@ -31,6 +31,10 @@ func (c *typedCompiler) dynamicType(t types.Type, pos token.Pos) uint32 {
 	for n := 0; n < set.Len(); n++ {
 		sel := set.At(n)
 		obj := sel.Obj().(*types.Func)
+		// Generic methods require type arguments and cannot implement an interface method.
+		if obj.Signature().TypeParams().Len() != 0 {
+			continue
+		}
 		// Synthetic property addresses exist only during selector lowering.
 		if _, intrinsic := c.env.recordMethods[obj]; intrinsic {
 			continue
@@ -62,6 +66,9 @@ func (f *lowerer) makeInterface(i *ssa.MakeInterface) {
 func (f *lowerer) typeAssert(i *ssa.TypeAssert) {
 	s := f.shape(i.AssertedType)
 	if s != nil {
+		if _, isInterface := i.AssertedType.Underlying().(*types.Interface); !isInterface {
+			f.c.dynamicType(i.AssertedType, i.Pos())
+		}
 		f.extended(evm.ExtendedTypeAssert, s, f.regs[i.X], f.regs[i], 0, 0, nil)
 	}
 }

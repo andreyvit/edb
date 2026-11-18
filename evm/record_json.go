@@ -18,7 +18,7 @@ import (
 )
 
 // JSONObjectType is shared by native packages that exchange JSON objects.
-var JSONObjectType = values.NewType("map[string]interface{}", values.Pointer)
+var JSONObjectType = values.NewType("map[string]any", values.Pointer)
 
 func (p *Program) checkJSONTypes() error {
 	ids := p.jsonTypes
@@ -101,15 +101,24 @@ func (cv recordConverter) jsonValue(x any, depth int) (values.Value, error) {
 		if x == nil {
 			return v, nil
 		}
-		p, err := allocCells(uint64(len(x)), &cv.b.allocated, cv.b.limits)
+		shape := cv.p.types[ids.Array].shape
+		storage := collectionStorageFor(shape, false)
+		p, err := storage.allocate(uint64(len(x)), shape.Elem.Cells, &cv.b.allocated, cv.b.limits)
 		if err != nil {
 			return v, err
 		}
-		a := values.CellSlice(p, uint64(len(x)))
 		for i, e := range x {
-			a[i], err = cv.jsonValue(e, depth+1)
+			value, err := cv.jsonValue(e, depth+1)
 			if err != nil {
 				return v, err
+			}
+			target := storage.at(p, uint64(i), shape.Elem.Cells)
+			if storage.native != nil {
+				if err := storeNative(cv.call(), shape.Elem, target, value, &cv.b.allocated, cv.b.limits); err != nil {
+					return v, err
+				}
+			} else {
+				shape.Elem.Store(target, value)
 			}
 		}
 		id, v = ids.Array, values.SliceValue(p, uint32(len(x)), uint32(len(x)))
@@ -121,17 +130,39 @@ func (cv recordConverter) jsonValue(x any, depth int) (values.Value, error) {
 		if id == 0 || int(id) >= len(cv.p.types) || cv.p.types[id].shape.Kind != values.MapKind {
 			return v, fmt.Errorf("unlinked JSON object type")
 		}
-		key := cv.p.types[id].shape.Key
+		shape := cv.p.types[id].shape
+		key := shape.Key
 		if err := cv.charge(64 + uint64(len(x))*128); err != nil {
 			return v, err
 		}
-		m := values.NewMap(key, cv.p.typeShapes)
+		var m *values.Map
+		var native, keyStorage, valueStorage unsafe.Pointer
+		if shape.Native != nil && shape.Native.Map != nil {
+			if err := cv.charge(shape.Key.Native.Size + shape.Elem.Native.Size); err != nil {
+				return v, err
+			}
+			native = shape.Native.Map.Make()
+			keyStorage = shape.Key.Native.New()
+			valueStorage = shape.Elem.Native.New()
+		} else {
+			m = values.NewMap(key, cv.p.typeShapes)
+		}
 		for name, e := range x {
 			value, err := cv.jsonValue(e, depth+1)
 			if err != nil {
 				return v, err
 			}
 			k := values.String(name)
+			if native != nil {
+				if err := storeNative(cv.call(), shape.Key, keyStorage, k, &cv.b.allocated, cv.b.limits); err != nil {
+					return v, err
+				}
+				if err := storeNative(cv.call(), shape.Elem, valueStorage, value, &cv.b.allocated, cv.b.limits); err != nil {
+					return v, err
+				}
+				shape.Native.Map.Update(native, keyStorage, valueStorage)
+				continue
+			}
 			h, err := key.HashContext(cv.b.ctx, k, cv.p.typeShapes)
 			if err != nil {
 				return v, err
@@ -140,7 +171,11 @@ func (cv recordConverter) jsonValue(x any, depth int) (values.Value, error) {
 				return v, err
 			}
 		}
-		v.P = unsafe.Pointer(m)
+		if native != nil {
+			v.P = native
+		} else {
+			v.P = unsafe.Pointer(m)
+		}
 	default:
 		return cv.jsonScalar(x, depth)
 	}
@@ -221,23 +256,21 @@ func (c *Call) recordJSON(typ *RecordType) error {
 		if err != nil {
 			return err
 		}
+	} else if native, ok := nativeMutableRecord(recordCell(c.Argument(0))); ok {
+		row = native
 	} else {
-		scope := c.budget.recordScope()
-		if scope == nil || scope.closed {
-			return fmt.Errorf("KVO access outside record scope")
-		}
-		r := scope.lookup(c.Argument(0))
+		r := mutableRecord(c.Argument(0))
 		if r == nil || r.model != typ.Model {
-			return fmt.Errorf("invalid or expired %s record", typ.Name)
+			return fmt.Errorf("invalid %s record", typ.Name)
 		}
-		edit, path, err := r.editPath(nil, c.budget)
+		state, path, err := r.editPath(nil, c.budget)
 		if err != nil {
 			return err
 		}
-		if err = c.FlushRecord(edit); err != nil {
+		if err = (recordConverter{c.program, c.budget}).flush(state, nil, 0); err != nil {
 			return err
 		}
-		row = kvo.Encoded(edit.Snapshot())
+		row = kvo.Encoded(state.edit.Snapshot())
 		for _, step := range path {
 			row = row.Child(step)
 		}

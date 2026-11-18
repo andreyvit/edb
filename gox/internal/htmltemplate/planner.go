@@ -98,7 +98,10 @@ func AppendEscaped(dst []byte, s string, limit int) ([]byte, bool) {
 	return append(dst, s[start:]...), true
 }
 
-func (c Context) Clone() Context           { return Context{c.c.clone()} }
+func (c Context) Clone() Context { return Context{c.c.clone()} }
+
+// IsRCDATA reports an HTML textarea or title body, whose values remain escaped.
+func (c Context) IsRCDATA() bool           { return c.c.state == stateRCDATA }
 func (c Context) IsText() bool             { return c.c.state == stateText }
 func (c Context) Equal(other Context) bool { return c.c.eq(other.c) }
 
