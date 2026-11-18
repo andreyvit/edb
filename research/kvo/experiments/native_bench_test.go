@@ -5,7 +5,7 @@ package kvolab
 import (
 	"bytes"
 	"fmt"
-	"github.com/andreyvit/edb/kvo"
+	"github.com/andreyvit/evm/kvo"
 	"reflect"
 	"testing"
 	"unsafe"

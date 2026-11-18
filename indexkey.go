@@ -4,7 +4,7 @@ import (
 	"reflect"
 	"unsafe"
 
-	"github.com/andreyvit/edb/values"
+	"github.com/andreyvit/evm/values"
 )
 
 // indexPrimaryKey uses the shared native-value ABI. Scalars are inline; aggregate

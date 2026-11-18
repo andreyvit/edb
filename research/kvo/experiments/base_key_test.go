@@ -9,7 +9,7 @@ import (
 	"slices"
 	"testing"
 
-	"github.com/andreyvit/edb/kvo/codec/fast1"
+	"github.com/andreyvit/evm/kvo/codec/fast1"
 
 	// Optional stored key base: fixed-width unsigned relative keys when they save
 	// more than the eight-byte base costs. The last footer byte uses reserved bit 5.

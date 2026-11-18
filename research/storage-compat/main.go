@@ -12,8 +12,8 @@ import (
 	"time"
 
 	"github.com/andreyvit/edb"
-	"github.com/andreyvit/edb/kvo"
-	"github.com/andreyvit/edb/kvo/codec/fast1"
+	"github.com/andreyvit/evm/kvo"
+	"github.com/andreyvit/evm/kvo/codec/fast1"
 	"github.com/vmihailenco/msgpack/v5"
 )
 

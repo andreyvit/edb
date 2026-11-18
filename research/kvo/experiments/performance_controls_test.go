@@ -3,7 +3,7 @@ package kvolab
 import (
 	"testing"
 
-	"github.com/andreyvit/edb/kvo/codec/fast1"
+	"github.com/andreyvit/evm/kvo/codec/fast1"
 )
 
 // Both Compact getters below assume a validated Object. The old common View

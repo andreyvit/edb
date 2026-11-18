@@ -1,7 +1,7 @@
 # KVO representation experiments
 
 These experiments informed Fast2/Compact2. They are not the production API.
-Use [`kvo`](../../kvo/README.md) and [`kvo/codec/row2`](../../kvo/codec/row2)
+Use [`kvo`](https://github.com/andreyvit/evm/blob/main/kvo/README.md) and [`kvo/codec/row2`](https://github.com/andreyvit/evm/tree/main/kvo/codec/row2)
 for application code. The independent research writer remains a wire-format
 control.
 

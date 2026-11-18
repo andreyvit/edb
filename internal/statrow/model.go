@@ -2,7 +2,7 @@
 package statrow
 
 import (
-	"github.com/andreyvit/edb/kvo"
+	"github.com/andreyvit/evm/kvo"
 	"reflect"
 	"time"
 )

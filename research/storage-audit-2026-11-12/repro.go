@@ -10,8 +10,8 @@ import (
 	"reflect"
 	"time"
 
-	"github.com/andreyvit/edb/kvo"
-	wire "github.com/andreyvit/edb/kvo/codec/msgpack"
+	"github.com/andreyvit/evm/kvo"
+	wire "github.com/andreyvit/evm/kvo/codec/msgpack"
 	"github.com/vmihailenco/msgpack/v5"
 )
 

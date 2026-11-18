@@ -6,12 +6,15 @@ Keep business logic in ordinary loops; keep storage contracts explicit.
 ## Layout
 
 - Root `edb`: database, tables, schemas, indexes, transactions and row envelopes.
-- `kvo`: models, typed properties, records, collections, editors and Go bindings.
-- `values` / `nativebind`: shared runtime values and native field operations.
-- `kvo/codec/row2`: Fast2/Compact2. `fast1` and `msgpack`: supported legacy codecs.
-- `evm`: compiler/runtime. `gox`: Go/markup templates.
+- `edbindexing`: indexing helpers. `mmap`: platform memory-map helpers.
+- `examples/loyalty`: runnable application using tables, KVO, EVM and GoX.
+- `internal/evmbench`: benchmarks and tests that run EVM scripts over real tables.
+- `internal/statrow`: generated KVO test model; `go generate ./internal/statrow`.
 - `research`: experiments and benchmark controls, not application APIs.
-- `mmap`: platform memory-map helpers.
+
+KVO (models, records, row codecs), `values`, `nativebind`, EVM and GoX live in
+`github.com/andreyvit/evm`. EDB imports that module; it never imports EDB. Put a
+test that needs both a database and a script here.
 
 Keep tests beside code. Keep package entry docs in `README.md`; other Markdown
 belongs in root `_docs/` or `<component>/_docs/`. Use descriptive filenames.
@@ -32,7 +35,6 @@ Run both full and short suites after scan or storage changes. `setup()` in
 Go commands with `env GOCACHE="$PWD/.gocache"`.
 
 `modd` reruns tests on edits (`go install github.com/cortesi/modd/cmd/modd@latest`).
-Rebuild book examples with `go run ./evm/EVMBook-rebuild.go`.
 
 ## Storage
 

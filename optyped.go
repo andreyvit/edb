@@ -2,7 +2,7 @@ package edb
 
 import (
 	"fmt"
-	"github.com/andreyvit/edb/kvo"
+	"github.com/andreyvit/evm/kvo"
 	"reflect"
 )
 

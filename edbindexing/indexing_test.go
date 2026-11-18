@@ -9,10 +9,10 @@ import (
 
 	"github.com/andreyvit/edb"
 	"github.com/andreyvit/edb/edbindexing"
-	"github.com/andreyvit/edb/kvo"
-	"github.com/andreyvit/edb/kvo/codec/msgpack"
-	"github.com/andreyvit/edb/kvo/codec/row2"
-	"github.com/andreyvit/edb/values"
+	"github.com/andreyvit/evm/kvo"
+	"github.com/andreyvit/evm/kvo/codec/msgpack"
+	"github.com/andreyvit/evm/kvo/codec/row2"
+	"github.com/andreyvit/evm/values"
 )
 
 type objectID uint64

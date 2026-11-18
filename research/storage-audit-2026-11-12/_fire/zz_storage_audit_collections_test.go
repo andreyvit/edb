@@ -3,8 +3,8 @@ package fdb
 import (
 	"encoding/json"
 	"fmt"
-	"github.com/andreyvit/edb/kvo"
-	"github.com/andreyvit/edb/kvo/codec/msgpack"
+	"github.com/andreyvit/evm/kvo"
+	"github.com/andreyvit/evm/kvo/codec/msgpack"
 	"github.com/prairiegroupinc/fire/nm"
 	"math/rand/v2"
 	"reflect"

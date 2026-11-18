@@ -6,7 +6,7 @@ import (
 	"math/bits"
 	"testing"
 
-	"github.com/andreyvit/edb/kvo/codec/fast1"
+	"github.com/andreyvit/evm/kvo/codec/fast1"
 	"github.com/vmihailenco/msgpack/v5"
 )
 

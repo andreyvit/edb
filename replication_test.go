@@ -13,8 +13,8 @@ import (
 	"time"
 	"unsafe"
 
-	"github.com/andreyvit/edb/kvo"
-	"github.com/andreyvit/edb/values"
+	"github.com/andreyvit/evm/kvo"
+	"github.com/andreyvit/evm/values"
 )
 
 type replicationTestSink struct {

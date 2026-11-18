@@ -8,8 +8,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/andreyvit/edb/kvo"
 	draft "github.com/andreyvit/edb/research/kvo/draft"
+	"github.com/andreyvit/evm/kvo"
 )
 
 type nativeDictionaryRow struct {

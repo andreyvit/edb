@@ -7,7 +7,7 @@ import (
 	"testing"
 	"unsafe"
 
-	"github.com/andreyvit/edb/kvo/codec/fast1"
+	"github.com/andreyvit/evm/kvo/codec/fast1"
 )
 
 func checkValue(t *testing.T, want Value, got Cell) {

@@ -1,6 +1,6 @@
 package edb
 
-import "github.com/andreyvit/edb/kvo/codec/fast1"
+import "github.com/andreyvit/evm/kvo/codec/fast1"
 
 type (
 	KVIndexer              = func(b *KVIndexContentBuilder, pk []byte, v fast1.ImmutableRecord)

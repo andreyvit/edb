@@ -7,8 +7,8 @@ import (
 	"slices"
 	"testing"
 
-	"github.com/andreyvit/edb/kvo"
-	"github.com/andreyvit/edb/values"
+	"github.com/andreyvit/evm/kvo"
+	"github.com/andreyvit/evm/values"
 )
 
 func TestIndexPrimaryKeyEndpointsWithEmbeddedFooter(t *testing.T) {

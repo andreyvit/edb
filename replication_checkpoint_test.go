@@ -4,7 +4,7 @@ import (
 	"math"
 	"testing"
 
-	"github.com/andreyvit/edb/kvo/codec/row2"
+	"github.com/andreyvit/evm/kvo/codec/row2"
 )
 
 func TestReplicationCheckpoint_KVO_atomicity_and_full_uint64(t *testing.T) {

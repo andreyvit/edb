@@ -8,7 +8,7 @@ import (
 	"testing"
 	"unsafe"
 
-	"github.com/andreyvit/edb/kvo/codec/fast1"
+	"github.com/andreyvit/evm/kvo/codec/fast1"
 )
 
 // Controlled ablations on unchanged Fast bytes. The front-header and forced-key

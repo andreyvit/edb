@@ -5,9 +5,9 @@ package main
 import (
 	"bytes"
 	"fmt"
-	"github.com/andreyvit/edb/kvo"
-	"github.com/andreyvit/edb/kvo/codec/msgpack"
-	"github.com/andreyvit/edb/kvo/codec/row2"
+	"github.com/andreyvit/evm/kvo"
+	"github.com/andreyvit/evm/kvo/codec/msgpack"
+	"github.com/andreyvit/evm/kvo/codec/row2"
 	"github.com/prairiegroupinc/fire/nm"
 	"github.com/prairiegroupinc/fire/nm/nmbindings"
 	"math"

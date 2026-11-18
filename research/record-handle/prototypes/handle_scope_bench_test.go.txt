@@ -5,8 +5,8 @@ import (
 	"testing"
 	"unsafe"
 
-	"github.com/andreyvit/edb/kvo/record"
-	"github.com/andreyvit/edb/values"
+	"github.com/andreyvit/evm/kvo/record"
+	"github.com/andreyvit/evm/values"
 )
 
 // A separate prototype for borrowed lifetime enforcement. P identifies a scope,

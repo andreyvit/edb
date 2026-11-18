@@ -5,7 +5,7 @@ import (
 	"reflect"
 	"testing"
 
-	"github.com/andreyvit/edb/kvo"
+	"github.com/andreyvit/evm/kvo"
 )
 
 func TestReindexMessagePackProjection(t *testing.T) {

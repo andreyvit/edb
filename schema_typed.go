@@ -4,7 +4,7 @@ import (
 	"fmt"
 	"reflect"
 
-	"github.com/andreyvit/edb/kvo"
+	"github.com/andreyvit/evm/kvo"
 )
 
 // Table is a table's encoding-independent access API with a declared key

@@ -4,7 +4,7 @@ import (
 	"fmt"
 	"reflect"
 
-	"github.com/andreyvit/edb/kvo"
+	"github.com/andreyvit/evm/kvo"
 )
 
 type TableBuilder[Key any] struct {

@@ -5,7 +5,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/andreyvit/edb/kvo"
+	"github.com/andreyvit/evm/kvo"
 )
 
 func TestSchemaComposition(t *testing.T) {

@@ -4,7 +4,7 @@ import (
 	"fmt"
 	"reflect"
 
-	"github.com/andreyvit/edb/kvo"
+	"github.com/andreyvit/evm/kvo"
 )
 
 // ScanIndexDef constructs the native scan when the index-key type is known

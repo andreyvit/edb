@@ -3,7 +3,7 @@ package edb
 import (
 	"bytes"
 	"fmt"
-	"github.com/andreyvit/edb/kvo"
+	"github.com/andreyvit/evm/kvo"
 	"log"
 	"log/slog"
 	"reflect"

@@ -3,7 +3,7 @@ package edb
 import (
 	"testing"
 
-	"github.com/andreyvit/edb/kvo"
+	"github.com/andreyvit/evm/kvo"
 )
 
 func TestReindex_build_completion_and_rollback_do_not_depend_on_capture(t *testing.T) {

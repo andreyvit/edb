@@ -8,7 +8,7 @@ import (
 	"slices"
 	"time"
 
-	"github.com/andreyvit/edb/kvo"
+	"github.com/andreyvit/evm/kvo"
 )
 
 // Optional is used only on properties marked PresenceIsSignificant. It adds no

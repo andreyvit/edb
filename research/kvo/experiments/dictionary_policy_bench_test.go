@@ -5,7 +5,7 @@ import (
 	"fmt"
 	"testing"
 
-	"github.com/andreyvit/edb/kvo"
+	"github.com/andreyvit/evm/kvo"
 )
 
 func dictionaryBenchSample(tb testing.TB, zeroEvery int) nativeDictionaryValues[int64] {

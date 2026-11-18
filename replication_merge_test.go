@@ -6,8 +6,8 @@ import (
 	"slices"
 	"testing"
 
-	"github.com/andreyvit/edb/kvo"
-	"github.com/andreyvit/edb/values"
+	"github.com/andreyvit/evm/kvo"
+	"github.com/andreyvit/evm/values"
 )
 
 func TestReplicationMergedMigrationPolicy_covers_native_records_and_reindex(t *testing.T) {

@@ -7,7 +7,7 @@ import (
 	"math/bits"
 	"testing"
 
-	"github.com/andreyvit/edb/kvo/codec/fast1"
+	"github.com/andreyvit/evm/kvo/codec/fast1"
 
 	// Selected fixed-slot experiment. The normal keyed area remains Fast. Slot keys
 	// and scalar/span/presence bits make unknown slots independently preservable.

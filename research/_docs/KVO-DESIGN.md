@@ -2,8 +2,8 @@
 
 KVO separates a model from its data. One property API reads MessagePack, Fast2,
 Compact2, native Go structs and decoded memory. Storage format does not force an
-access strategy. See [usage](../../kvo/_docs/ACCESS.md) and
-[measurements](../../kvo/_docs/BENCH-RECORD-ACCESS.md).
+access strategy. See [usage](https://github.com/andreyvit/evm/blob/main/kvo/_docs/ACCESS.md) and
+[measurements](https://github.com/andreyvit/evm/blob/main/kvo/_docs/BENCH-RECORD-ACCESS.md).
 
 ## Types and bindings
 
@@ -83,7 +83,7 @@ Mutable editors retain explicit runtime lifetime checks.
 
 `BorrowOnly`, `NoRetain` and `NoInvalidate` are host promises. Incorrect promises
 can defeat the analysis. They are not inferred from arbitrary Go code. See
-[effect declarations](../../evm/README.md#declaring-borrowing-effects).
+[effect declarations](https://github.com/andreyvit/evm/blob/main/README.md#declaring-borrowing-effects).
 
 No borrowed tag, transaction-specific representation ID or per-read slot table
 is part of this design. Those approaches required lifetime bookkeeping or safe
@@ -102,8 +102,8 @@ save helpers around database writes when they maintain additional domain state.
 
 ## Evidence
 
-- [Record access and decode cost](../../kvo/_docs/BENCH-RECORD-ACCESS.md)
-- [Typed properties and collections](../../kvo/_docs/BENCH-TYPED-ACCESS.md)
+- [Record access and decode cost](https://github.com/andreyvit/evm/blob/main/kvo/_docs/BENCH-RECORD-ACCESS.md)
+- [Typed properties and collections](https://github.com/andreyvit/evm/blob/main/kvo/_docs/BENCH-TYPED-ACCESS.md)
 - [Shared-value comparison](../shared-values/README.md)
 - [Editor option measurements](KVO-EDITOR-WRITE-OPTIONS.md)
 - [Storage compatibility](../../_docs/STORAGE-COMPATIBILITY.md)

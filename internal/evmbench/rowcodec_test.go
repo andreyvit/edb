@@ -3,8 +3,8 @@ package evmbench_test
 import (
 	"testing"
 
-	"github.com/andreyvit/edb/kvo/codec/fast1"
-	"github.com/andreyvit/edb/kvo/codec/row2"
+	"github.com/andreyvit/evm/kvo/codec/fast1"
+	"github.com/andreyvit/evm/kvo/codec/row2"
 )
 
 // Read the same fields as the guest, outside EVM and the database. Report

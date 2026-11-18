@@ -6,8 +6,8 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/andreyvit/edb/kvo"
-	"github.com/andreyvit/edb/values"
+	"github.com/andreyvit/evm/kvo"
+	"github.com/andreyvit/evm/values"
 )
 
 func TestReplicationApply_main_index_callbacks_are_local_and_atomic(t *testing.T) {

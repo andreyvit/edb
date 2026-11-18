@@ -8,7 +8,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/andreyvit/edb/kvo"
+	"github.com/andreyvit/evm/kvo"
 )
 
 func TestTxSkipsBufferTrackingWhenReuseDisabled(t *testing.T) {

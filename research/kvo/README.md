@@ -1,7 +1,7 @@
 # KVO experiments
 
 Historical codec candidates and an independent writer used to check production
-Fast2/Compact2 bytes. Application code should use [`kvo`](../../kvo/README.md).
+Fast2/Compact2 bytes. Application code should use [`kvo`](https://github.com/andreyvit/evm/blob/main/kvo/README.md).
 
 - [`draft/`](draft): selected research grammar and independent codec control.
 - [`experiments/`](experiments): alternative layouts and shared fixtures.

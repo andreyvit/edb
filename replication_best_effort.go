@@ -6,8 +6,8 @@ import (
 	"os"
 	"time"
 
-	"github.com/andreyvit/edb/kvo/codec/row2"
-	"github.com/andreyvit/edb/values"
+	"github.com/andreyvit/evm/kvo/codec/row2"
+	"github.com/andreyvit/evm/values"
 	"go.etcd.io/bbolt"
 )
 

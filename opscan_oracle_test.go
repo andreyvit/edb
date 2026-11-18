@@ -7,7 +7,7 @@ import (
 	"slices"
 	"testing"
 
-	"github.com/andreyvit/edb/kvo"
+	"github.com/andreyvit/evm/kvo"
 )
 
 // Index components are concatenated with a length footer. Prefix-related

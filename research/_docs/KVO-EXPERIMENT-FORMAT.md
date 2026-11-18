@@ -1,8 +1,8 @@
 # Historical KVO format specification
 
 This documents the research candidate in `research/kvo/draft`, not the public
-KVO API. Production uses [`kvo/codec/row2`](../../kvo/codec/row2); application
-usage is in [KVO](../../kvo/README.md). Keep this independent implementation as a
+KVO API. Production uses [`kvo/codec/row2`](https://github.com/andreyvit/evm/tree/main/kvo/codec/row2); application
+usage is in [KVO](https://github.com/andreyvit/evm/blob/main/kvo/README.md). Keep this independent implementation as a
 wire-format and performance control.
 
 [Experiment inventory](KVO-EXPERIMENT-BENCHMARKS.md) lists commands and

@@ -65,7 +65,7 @@ the tuple format does not make every logical interval contiguous. See
 Records and collection views can borrow transaction storage. Own retained encoded
 values or clone for independent native graphs, including unmodeled fields. Copy
 at the retention boundary; ordinary reads do not check transaction expiry.
-[Ownership and editing](../kvo/_docs/ACCESS.md) describe these distinctions.
+[Ownership and editing](https://github.com/andreyvit/evm/blob/main/kvo/_docs/ACCESS.md) describe these distinctions.
 
 Change handlers run before commit and can observe a transaction that later rolls
 back. Queue stable keys or owned values rather than borrowed records. Native
@@ -88,9 +88,9 @@ Durable regression coverage includes:
 - [Stored primary keys](../record_put_test.go): encoded inserts and readback.
 - [Scan oracle](../opscan_oracle_test.go): logical bounds and component identity.
 - [Retention](../record_retention_test.go): page reuse and database closure.
-- [Custom collection edits](../kvo/edit_fallback_test.go),
-  [custom nil roots](../kvo/messagepack_root_test.go) and
-  [JSON collections](../kvo/json_collections_test.go).
+- [Custom collection edits](https://github.com/andreyvit/evm/blob/main/kvo/edit_fallback_test.go),
+  [custom nil roots](https://github.com/andreyvit/evm/blob/main/kvo/messagepack_root_test.go) and
+  [JSON collections](https://github.com/andreyvit/evm/blob/main/kvo/json_collections_test.go).
 
 [Cross-version persistence harness](../research/storage-compat/run.py),
 [synthetic storage probes](../research/storage-audit-2026-11-12/README.md) and

@@ -4,7 +4,7 @@ import (
 	"bytes"
 	"fmt"
 	"github.com/andreyvit/edb"
-	"github.com/andreyvit/edb/kvo/codec/msgpack"
+	"github.com/andreyvit/evm/kvo/codec/msgpack"
 	"math/rand/v2"
 	"reflect"
 	"sort"

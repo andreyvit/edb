@@ -3,8 +3,8 @@ package edb
 import (
 	"errors"
 
-	"github.com/andreyvit/edb/kvo/codec/row2"
-	"github.com/andreyvit/edb/values"
+	"github.com/andreyvit/evm/kvo/codec/row2"
+	"github.com/andreyvit/evm/values"
 )
 
 // ApplyReplication consumes one complete replication log-validated source group.

@@ -6,10 +6,10 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/andreyvit/edb/kvo"
-	"github.com/andreyvit/edb/values"
+	"github.com/andreyvit/evm/kvo"
+	"github.com/andreyvit/evm/values"
 
-	"github.com/andreyvit/edb/kvo/codec/fast1"
+	"github.com/andreyvit/evm/kvo/codec/fast1"
 )
 
 func TestReplicationApply_maintains_destination_row_indexes(t *testing.T) {

@@ -9,8 +9,8 @@ import (
 	"strings"
 	"sync"
 
-	"github.com/andreyvit/edb/kvo"
-	"github.com/andreyvit/edb/kvo/codec/row2"
+	"github.com/andreyvit/evm/kvo"
+	"github.com/andreyvit/evm/kvo/codec/row2"
 )
 
 type TableDef struct {

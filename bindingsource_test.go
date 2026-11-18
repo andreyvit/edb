@@ -7,10 +7,10 @@ import (
 	"testing/fstest"
 
 	"github.com/andreyvit/edb"
-	"github.com/andreyvit/edb/evm"
-	"github.com/andreyvit/edb/evm/evmbind"
-	"github.com/andreyvit/edb/evm/evmcompiler"
-	"github.com/andreyvit/edb/values"
+	"github.com/andreyvit/evm"
+	"github.com/andreyvit/evm/evmbind"
+	"github.com/andreyvit/evm/evmcompiler"
+	"github.com/andreyvit/evm/values"
 )
 
 func TestValueMetaSourceBinding(t *testing.T) {
@@ -45,7 +45,8 @@ func TestValueMetaSourceBinding(t *testing.T) {
 }
 
 func TestTransactionSourceRangeFunctions(t *testing.T) {
-	schema, err := evmbind.NewTypes("db", edb.TransactionBindingSource, []string{}, evmbind.Options{
+	schema, err := evmbind.New("db", edb.TransactionBindingSource, evmbind.Options{
+		Only:      []string{},
 		Methods:   map[string][]string{"RawRange": {"Reversed"}},
 		Functions: map[string]any{"RawII": edb.RawII, "RawPrefix": edb.RawPrefix, "RawOO": edb.RawOO},
 	})
@@ -76,7 +77,7 @@ func TestTransactionSourceRangeFunctions(t *testing.T) {
 type SourceRangeBox struct{ Range edb.RawRange }
 
 func TestTransactionSourceImportedRange(t *testing.T) {
-	dep, err := evmbind.NewTypes("db", edb.TransactionBindingSource, []string{}, evmbind.Options{Functions: map[string]any{"RawII": edb.RawII}})
+	dep, err := evmbind.New("db", edb.TransactionBindingSource, evmbind.Options{Only: []string{}, Functions: map[string]any{"RawII": edb.RawII}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -85,7 +86,8 @@ func TestTransactionSourceImportedRange(t *testing.T) {
  type SourceRangeBox struct{Range edb.RawRange}
  func Make()SourceRangeBox{panic("native")}
  `)}}
-	schema, err := evmbind.NewTypes("consumer", files, []string{}, evmbind.Options{
+	schema, err := evmbind.New("consumer", files, evmbind.Options{
+		Only:      []string{},
 		Imports:   map[string]*evmbind.Schema{"github.com/andreyvit/edb": dep},
 		Functions: map[string]any{"Make": func() SourceRangeBox { return SourceRangeBox{edb.RawII([]byte("a"), []byte("z"))} }},
 	})

@@ -8,7 +8,7 @@ import (
 	"testing"
 	"unsafe"
 
-	"github.com/andreyvit/edb/kvo/codec/fast1"
+	"github.com/andreyvit/evm/kvo/codec/fast1"
 
 	// These read real mmap-backed Bolt values. Heap-array cache controls elsewhere
 	// remain useful, but cannot substitute for row placement inside Bolt pages.

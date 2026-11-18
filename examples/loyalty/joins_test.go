@@ -5,7 +5,7 @@ import (
 	"reflect"
 
 	"github.com/andreyvit/edb"
-	"github.com/andreyvit/edb/kvo"
+	"github.com/andreyvit/evm/kvo"
 )
 
 func Example_recordsAndCompositeKeys() {

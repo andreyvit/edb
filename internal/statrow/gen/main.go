@@ -5,7 +5,7 @@ import (
 	"reflect"
 
 	"github.com/andreyvit/edb/internal/statrow"
-	"github.com/andreyvit/edb/kvo"
+	"github.com/andreyvit/evm/kvo"
 )
 
 func main() {

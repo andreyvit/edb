@@ -91,7 +91,7 @@ equivalents are `PutRecordChecked` and `TryPutRecordChecked`.
 
 MessagePack, Fast2 and Compact2 batch property/collection edits until save. An
 `edit.Record()` snapshot serializes pending edits at that point. Native editors
-write through to their private decoded row. See [collection editing](../kvo/_docs/ACCESS.md#dictionaries-and-attached-editors).
+write through to their private decoded row. See [collection editing](https://github.com/andreyvit/evm/blob/main/kvo/_docs/ACCESS.md#dictionaries-and-attached-editors).
 
 See the [runnable loyalty application](../examples/loyalty/model.go) and the
 [tested customer/daily-statistics join](../examples/loyalty/joins_test.go), which

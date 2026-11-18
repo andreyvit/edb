@@ -7,7 +7,7 @@ import (
 	"sync/atomic"
 	"testing"
 
-	"github.com/andreyvit/edb/kvo"
+	"github.com/andreyvit/evm/kvo"
 )
 
 func TestDB_BoltSizeDescribeOpenTxnsAndSafeToQuit(t *testing.T) {

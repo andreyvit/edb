@@ -6,8 +6,8 @@ import (
 	"math"
 	"testing"
 
-	"github.com/andreyvit/edb/kvo/codec/row2"
-	"github.com/andreyvit/edb/values"
+	"github.com/andreyvit/evm/kvo/codec/row2"
+	"github.com/andreyvit/evm/values"
 )
 
 // Run the library and the selected research writer independently. Exercise the

@@ -1,6 +1,6 @@
 goos: darwin
 goarch: arm64
-pkg: github.com/andreyvit/edb/kvo/record
+pkg: github.com/andreyvit/evm/kvo/record
 cpu: Apple M5 Max
 BenchmarkRecordHandle/Fast2/Read-18         	20528024	         5.717 ns/op	        96.00 editor-B	        16.00 handle-B	       0 B/op	       0 allocs/op
 BenchmarkRecordHandle/Fast2/Read-18         	21200166	         5.686 ns/op	        96.00 editor-B	        16.00 handle-B	       0 B/op	       0 allocs/op
@@ -213,4 +213,4 @@ BenchmarkRecordHandle/Memory/Fastest-18              	26781726	         4.454 ns
 BenchmarkRecordHandle/Memory/Fastest-18              	26511772	         4.441 ns/op	        96.00 editor-B	        16.00 handle-B	       0 B/op	       0 allocs/op
 BenchmarkRecordHandle/Memory/Fastest-18              	25961382	         4.467 ns/op	        96.00 editor-B	        16.00 handle-B	       0 B/op	       0 allocs/op
 PASS
-ok  	github.com/andreyvit/edb/kvo/record	27.571s
+ok  	github.com/andreyvit/evm/kvo/record	27.571s

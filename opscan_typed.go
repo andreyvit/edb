@@ -1,7 +1,7 @@
 package edb
 
 import (
-	"github.com/andreyvit/edb/kvo"
+	"github.com/andreyvit/evm/kvo"
 	"iter"
 )
 

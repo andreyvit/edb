@@ -97,7 +97,7 @@ read-budget overrun. It does not claim a complete tenant export.
 
 `legacy-replay.go` exercises Fast1 snapshots and their unchanged analytics
 consumers. For the deployed build only, replace its import path
-`github.com/andreyvit/edb/kvo/codec/fast1` with `github.com/andreyvit/edb/kvo`;
+`github.com/andreyvit/evm/kvo/codec/fast1` with `github.com/andreyvit/evm/kvo`;
 all operations remain identical. It compares every modeled word/map, edits nested
 counters, packs/reloads, checks retained data, forces snapshot-index insertion,
 and rolls back a restoration. Customer ledgers also exercise membership,

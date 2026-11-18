@@ -16,7 +16,7 @@ import (
 	"strings"
 
 	"github.com/andreyvit/edb"
-	legacy "github.com/andreyvit/edb/kvo/codec/fast1"
+	legacy "github.com/andreyvit/evm/kvo/codec/fast1"
 	"github.com/prairiegroupinc/fire/analytics"
 	"github.com/prairiegroupinc/fire/analytics/mraggregates"
 	"github.com/prairiegroupinc/fire/analytics/statregistry"

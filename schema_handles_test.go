@@ -5,8 +5,8 @@ import (
 	"slices"
 	"testing"
 
-	"github.com/andreyvit/edb/kvo"
-	"github.com/andreyvit/edb/values"
+	"github.com/andreyvit/evm/kvo"
+	"github.com/andreyvit/evm/values"
 )
 
 func handleTestTable[Key any](t testing.TB, format StorageFormat) (*DB, *Table[Key], *Index[string]) {

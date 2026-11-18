@@ -4,7 +4,7 @@
 
 [![Go reference](https://pkg.go.dev/badge/github.com/andreyvit/edb.svg)](https://pkg.go.dev/github.com/andreyvit/edb)
 
-EDB stores Go structs in [bbolt](https://github.com/etcd-io/bbolt). KVO reads their fields without decoding the whole row; EVM runs Go scripts; GoX renders Go-and-HTML templates. Use each on its own or together.
+EDB stores Go structs in [bbolt](https://github.com/etcd-io/bbolt). KVO reads their fields without decoding the whole row; EVM runs Go scripts; GoX renders Go-and-HTML templates. Those three live in the [evm](https://github.com/andreyvit/evm) module, which EDB builds on. Use each on its own or together.
 
 ## Why?
 
@@ -30,11 +30,11 @@ With EVM, **Go doubles as EDB's query language**. The host can offer a call that
 | Component | What it does | A typical use |
 | --- | --- | --- |
 | [`edb`](https://pkg.go.dev/github.com/andreyvit/edb) | Transactions, tables, primary keys, secondary indexes, and schema migrations | Find a customer by email; update a balance atomically |
-| [`kvo`](kvo/README.md) | Logical models and typed property access over encoded rows or native Go structs | Sum two fields across a large scan without decoding every customer |
-| [`evm`](evm/README.md) + [`evm/evmcompiler`](evm/evmcompiler) | Compile a supported subset of Go to an embedded register VM | Run an application-defined reward rule against a customer |
-| [`gox`](gox/README.md) | Compile Go functions containing HTML into EVM programs | Render a customer card with contextual escaping |
-| [`values`](values/README.md) + [`nativebind`](nativebind) | Shared runtime values, type information, and native field operations | Pass records between KVO and EVM; share generated Go field access |
-| [`evm/evmbind`](evm/evmbind/README.md) | Expose Go APIs to scripts and generate direct call/field bindings | Let scripts call selected application services or registered model helpers |
+| [`kvo`](https://github.com/andreyvit/evm/blob/main/kvo/README.md) | Logical models and typed property access over encoded rows or native Go structs | Sum two fields across a large scan without decoding every customer |
+| [`evm`](https://github.com/andreyvit/evm/blob/main/README.md) + [`evm/evmcompiler`](https://github.com/andreyvit/evm/tree/main/evmcompiler) | Compile a supported subset of Go to an embedded register VM | Run an application-defined reward rule against a customer |
+| [`gox`](https://github.com/andreyvit/evm/blob/main/gox/README.md) | Compile Go functions containing HTML into EVM programs | Render a customer card with contextual escaping |
+| [`values`](https://github.com/andreyvit/evm/blob/main/values/README.md) + [`nativebind`](https://github.com/andreyvit/evm/tree/main/nativebind) | Shared runtime values, type information, and native field operations | Pass records between KVO and EVM; share generated Go field access |
+| [`evm/evmbind`](https://github.com/andreyvit/evm/blob/main/evmbind/README.md) | Expose Go APIs to scripts and generate direct call/field bindings | Let scripts call selected application services or registered model helpers |
 
 A **KVO model** defines a record type: its properties, their types, and stable numeric codes. EDB can store rows of that type; EVM can expose it as a script type, including for values that never enter a database.
 
@@ -243,7 +243,7 @@ var (
 
 `customer:first_name` is the globally qualified property name; `first_name` is its local name within the customer model. A field can use either spelling in its `kvo` tag. Reuse a property across models when it has the same meaning and type. Registration panics on code/name collisions, including ambiguous local names within a model. Treat persistent codes as schema identifiers: do not renumber them or reuse retired codes for a different meaning.
 
-`kvo` here is `github.com/andreyvit/edb/kvo`; `values` is its sibling package. The [complete model file](examples/loyalty/model.go) includes all imports.
+`kvo` here is `github.com/andreyvit/evm/kvo`; `values` is its sibling package. The [complete model file](examples/loyalty/model.go) includes all imports.
 
 ### Attach the model to a table
 
@@ -265,7 +265,7 @@ b.SetRecordStorage(edb.RecordStorage{
 
 The example uses Fast2. Index callbacks read MessagePack, Fast2, Compact2, or an already-available native row. Indexing never requires decoding an encoded row into its Go struct.
 
-`b.AddIndex` creates and registers each index, returning its handle. A nil callback leaves population to a shared `b.SetIndexer`. `IndexOptDeprecatedUnique` preserves the old one-row-per-key layout and last-write-wins behavior; it does not enforce uniqueness. The table model can expose a subset of an existing row; `RecordStorage` requires a complete storage binding. Supply optional field mappings through `model.RegisterNativeType` when adding tags is impractical. See the [binding guide](kvo/_docs/ACCESS.md).
+`b.AddIndex` creates and registers each index, returning its handle. A nil callback leaves population to a shared `b.SetIndexer`. `IndexOptDeprecatedUnique` preserves the old one-row-per-key layout and last-write-wins behavior; it does not enforce uniqueness. The table model can expose a subset of an existing row; `RecordStorage` requires a complete storage binding. Supply optional field mappings through `model.RegisterNativeType` when adding tags is impractical. See the [binding guide](https://github.com/andreyvit/evm/blob/main/kvo/_docs/ACCESS.md).
 
 ### Read fields without decoding the row
 
@@ -397,11 +397,11 @@ fmt.Println(saved.Get(Customer_FirstName)) // safe after the transaction closes
 
 `Own()` retains encoded data without decoding; it can return an already native object unchanged. Use `Clone()` for an independent snapshot, including native structs, before hypothetical edits. Keep a key or `edb.Ref` and reload when you want current state from a new transaction.
 
-`list.Slice()` copies the slice but its elements can still borrow storage. Use `list.OwnedSlice()` for retained strings/bytes or owned record elements, and `recordList.CloneSlice()` for independent records. See the [ownership contracts](kvo/_docs/ACCESS.md#lifetimes-and-compatibility). These operations run at explicit boundaries; ordinary reads have no per-read expiry check.
+`list.Slice()` copies the slice but its elements can still borrow storage. Use `list.OwnedSlice()` for retained strings/bytes or owned record elements, and `recordList.CloneSlice()` for independent records. See the [ownership contracts](https://github.com/andreyvit/evm/blob/main/kvo/_docs/ACCESS.md#lifetimes-and-compatibility). These operations run at explicit boundaries; ordinary reads have no per-read expiry check.
 
 Read sparse fields directly. For repeated access, `Fastest()` returns a decoded Go struct when bound, or indexed memory otherwise. `Fast()` keeps Fast2 and materializes other formats. Neither promises an independent snapshot; use `Clone()` for that.
 
-See [KVO access](kvo/_docs/ACCESS.md) for native bindings, typed collections, ownership and decode costs.
+See [KVO access](https://github.com/andreyvit/evm/blob/main/kvo/_docs/ACCESS.md) for native bindings, typed collections, ownership and decode costs.
 
 ## EVM
 
@@ -470,24 +470,33 @@ bonus := result[0].AsInt() // 100
 
 `values.Value` is the common runtime carrier. The entry signature supplies its type; a record fits in the carrier without an extra box. Keep the transaction open for this invocation. Reuse a VM and argument/result storage for repeated calls; a VM is neither concurrent nor reentrant. An immutable linked program can be shared by separate VMs.
 
-`ModelPackage` supplies **types**, not database access. Your application chooses whether scripts can look up customers, scan tables, write rows, or call services. Expose those operations through host packages. [`evmbind`](evm/evmbind/README.md) builds packages from Go API declarations and generates direct wrappers. It also supports [explicitly registered record methods](evm/evmbind/README.md#explicit-record-methods), letting a shared Go helper such as `PointBalance(kvo.Record)` appear as `customer.PointBalance()` in scripts.
+`ModelPackage` supplies **types**, not database access. Your application chooses whether scripts can look up customers, scan tables, write rows, or call services. Expose those operations through host packages. [`evmbind`](https://github.com/andreyvit/evm/blob/main/evmbind/README.md) builds packages from Go API declarations and generates direct wrappers. It also supports [explicitly registered record methods](https://github.com/andreyvit/evm/blob/main/evmbind/README.md#explicit-record-methods), letting a shared Go helper such as `PointBalance(kvo.Record)` appear as `customer.PointBalance()` in scripts.
 
-EVM supports sequential Go, including functions, closures, interfaces, collections, and a selected standard library. It does not expose arbitrary native imports, goroutines, channels, or `unsafe`. Execution has instruction, allocation, depth, and cancellation limits; host functions must honor cancellation themselves. Bytecode and native bindings are trusted implementation inputs, not a portable bytecode format or an isolation boundary for arbitrary native code. Host APIs also declare borrowing effects so the compiler can copy escaping records when needed. See the [compiler/runtime guide](evm/README.md) and [Inside EVM](evm/_docs/EVMBook.md).
+EVM supports sequential Go, including functions, closures, interfaces, collections, and a selected standard library. It does not expose arbitrary native imports, goroutines, channels, or `unsafe`. Execution has instruction, allocation, depth, and cancellation limits; host functions must honor cancellation themselves. Bytecode and native bindings are trusted implementation inputs, not a portable bytecode format or an isolation boundary for arbitrary native code. Host APIs also declare borrowing effects so the compiler can copy escaping records when needed. See the [compiler/runtime guide](https://github.com/andreyvit/evm/blob/main/README.md) and [Inside EVM](https://github.com/andreyvit/evm/blob/main/_docs/EVMBook.md).
 
 ## GoX
 
-See the [complete GoX showcase](gox/README.md#one-example-to-show-a-friend) for XML-style components, typed slots, implicit inputs and contextual escaping. Templates can be compiled and replaced inside the running host without rebuilding its binary.
+See the [complete GoX showcase](https://github.com/andreyvit/evm/blob/main/gox/README.md#one-example-to-show-a-friend) for XML-style components, typed slots, implicit inputs and contextual escaping. Templates can be compiled and replaced inside the running host without rebuilding its binary.
 
 GoX adds HTML to Go functions and compiles them through EVM. Templates use the same model types and host packages as scripts. Ordinary Go expressions and control flow do the work; markup determines where values render and how they are escaped.
 
 Here is [card.gox](examples/loyalty/testdata/card.gox):
 
 ```gox
+package main
+
+import (
+	"fmt"
+	"m"
+
+	"github.com/andreyvit/evm/gox"
+)
+
 func CustomerCard(b *gox.Builder, customer *m.Customer) {
     <section class="loyalty-card">
         <h2>{customer.first_name}</h2>
         <p>
-            customer.points_earned - customer.points_redeemed
+            fmt.Sprint(customer.points_earned - customer.points_redeemed)
             " points available"
         </p>
         for _, tag := range customer.tags {
@@ -497,7 +506,7 @@ func CustomerCard(b *gox.Builder, customer *m.Customer) {
 }
 ```
 
-A renderer takes a `*gox.Builder` followed by its typed inputs. Expressions in element bodies produce output; literal text is quoted. GoX files autoimport supplied packages by name, so `m` comes from the same `models` package used above. `.go` and `.gox` files can share a package, call one another, and define reusable components and slots.
+A renderer takes a `*gox.Builder` followed by its typed inputs. Expressions in element bodies produce output; literal text is quoted. Every file imports what it uses: `m` is the same `models` package used above, and `gox fmt` adds missing imports. `.go` and `.gox` files can share a package, call one another, and define reusable components and slots.
 
 Compile and link once:
 
@@ -525,7 +534,7 @@ if err != nil {
 
 The result contains `<h2>Alice &amp; Bob</h2>` and `1000 points available`. GoX performs contextual escaping for HTML, attributes, URLs, JavaScript, and CSS using Go's `html/template` escaping rules. Template authors and host packages are trusted; data is escaped unless explicitly marked as trusted content. `Strict: true` turns nil-field rendering failures into errors. Renders support execution and output budgets, and a linked GoX program supports concurrent renders.
 
-Start with the [runnable GoX quickstart](gox/README.md#run-your-first-template), then explore [components and slots](gox/README.md#components-slots-and-helpers), [implicit arguments](gox/README.md#implicit-arguments), and [formatting and preprocessing](gox/README.md#source-tooling). The guide also covers escaping, CSS/text output, host integration, and diagnostics.
+Start with the [runnable GoX quickstart](https://github.com/andreyvit/evm/blob/main/gox/README.md#run-your-first-template), then explore [components and slots](https://github.com/andreyvit/evm/blob/main/gox/README.md#components-slots-and-helpers), [implicit arguments](https://github.com/andreyvit/evm/blob/main/gox/README.md#implicit-arguments), and [formatting and preprocessing](https://github.com/andreyvit/evm/blob/main/gox/README.md#source-tooling). The guide also covers escaping, CSS/text output, host integration, and diagnostics.
 
 ## Storage and migrations
 
@@ -533,10 +542,10 @@ Storage format is separate from access strategy. Full struct reads, borrowed KVO
 
 | Format | Status | Where it lives |
 | --- | --- | --- |
-| **Fast2** | Current indexed KVO format, aimed at direct access | [`kvo/codec/row2`](kvo/codec/row2) |
-| **Compact2** | Current compact KVO format | [`kvo/codec/row2`](kvo/codec/row2) |
-| **MessagePack** | Supported legacy format; transition intended; default for ordinary struct tables | [`kvo/codec/msgpack`](kvo/codec/msgpack) |
-| **Fast1** | Supported legacy format; transition intended; used by the separate `KVTable` API | [`kvo/codec/fast1`](kvo/codec/fast1) |
+| **Fast2** | Current indexed KVO format, aimed at direct access | [`kvo/codec/row2`](https://github.com/andreyvit/evm/tree/main/kvo/codec/row2) |
+| **Compact2** | Current compact KVO format | [`kvo/codec/row2`](https://github.com/andreyvit/evm/tree/main/kvo/codec/row2) |
+| **MessagePack** | Supported legacy format; transition intended; default for ordinary struct tables | [`kvo/codec/msgpack`](https://github.com/andreyvit/evm/tree/main/kvo/codec/msgpack) |
+| **Fast1** | Supported legacy format; transition intended; used by the separate `KVTable` API | [`kvo/codec/fast1`](https://github.com/andreyvit/evm/tree/main/kvo/codec/fast1) |
 
 Fast2 and Compact2 share value semantics and can coexist within a row, so they share a codec package. `kvo.Record` provides common access over MessagePack, Fast2, Compact2, native structs, and decoded memory. Fast1 retains its separate legacy access API. Historical code under [`research/`](research) is not the current implementation.
 
@@ -567,7 +576,7 @@ err := db.Tx(true, func(tx *edb.Tx) error {
 })
 ```
 
-Conversion checks that the legacy data round-trips and the indexes agree. It preserves the revision and emits no logical change; migrate an outdated logical schema first. Plan batches appropriate for your database rather than holding one large write transaction. See [KVO storage and migration](kvo/README.md) for format and API details.
+Conversion checks that the legacy data round-trips and the indexes agree. It preserves the revision and emits no logical change; migrate an outdated logical schema first. Plan batches appropriate for your database rather than holding one large write transaction. See [KVO storage and migration](https://github.com/andreyvit/evm/blob/main/kvo/README.md) for format and API details.
 
 ## Performance
 
@@ -577,20 +586,21 @@ For a selective read, start with borrowed records and typed properties. For repe
 
 Ordinary encoded scalar reads, positioned cursor records, and immediate borrowed-list traversal can have **zero per-row allocations after setup**. Opening transactions/cursors, first-use metadata, schema migrations, custom decoders, ownership copies, edits, and materialized collections can still allocate. Measure the whole operation with `-benchmem`; a zero-allocation field getter is not a zero-allocation database request.
 
-The repository includes reproducible benchmarks and reports:
+This repository and [evm](https://github.com/andreyvit/evm) include reproducible benchmarks and reports:
 
 | Measurement | Report |
 | --- | --- |
-| Typed properties, list views, and representation choices | [Typed KVO access](kvo/_docs/BENCH-TYPED-ACCESS.md) |
+| Typed properties, list views, and representation choices | [Typed KVO access](https://github.com/andreyvit/evm/blob/main/kvo/_docs/BENCH-TYPED-ACCESS.md) |
 | Typed table scans and joins, including transaction overhead | [Database record API measurements](_docs/RECORD-API.md) |
-| Direct encoded reads versus generated/reflected native fields and decoded memory | [Access strategies](kvo/_docs/BENCH-RECORD-ACCESS.md) |
-| Shared Go/EVM list cells | [List traversal](evm/_docs/LIST-CELLS.md) |
-| VM workloads and other execution engines | [EVM benchmarks](evm/bench/README.md) |
-| Realistic GoX rendering versus cached `html/template` | [GoX benchmarks](gox/_docs/BENCHMARKS.md) |
+| Direct encoded reads versus generated/reflected native fields and decoded memory | [Access strategies](https://github.com/andreyvit/evm/blob/main/kvo/_docs/BENCH-RECORD-ACCESS.md) |
+| Shared Go/EVM list cells | [List traversal](https://github.com/andreyvit/evm/blob/main/_docs/LIST-CELLS.md) |
+| VM workloads and other execution engines | [EVM benchmarks](https://github.com/andreyvit/evm/blob/main/bench/README.md) |
+| Realistic GoX rendering versus cached `html/template` | [GoX benchmarks](https://github.com/andreyvit/evm/blob/main/gox/_docs/BENCHMARKS.md) |
 
 For example:
 
 ```sh
+# in a checkout of github.com/andreyvit/evm
 go test ./kvo -run '^$' -bench 'Benchmark(AccessStrategy|DecodedAccess|TypedList)$' -benchmem
 go test ./gox -run '^$' -bench BenchmarkApplication -benchmem
 ```
@@ -598,12 +608,12 @@ go test ./gox -run '^$' -bench BenchmarkApplication -benchmem
 ## Documentation
 
 - **[Runnable loyalty application](examples/loyalty/main.go)** — the complete flow from tables to scripts and templates.
-- **[KVO models and codecs](kvo/README.md)** — package boundaries, format status, and migration from older APIs.
-- **[Record access and bindings](kvo/_docs/ACCESS.md)** — typed properties, collections, inline fields, native bindings, ownership, and editing.
+- **[KVO models and codecs](https://github.com/andreyvit/evm/blob/main/kvo/README.md)** — package boundaries, format status, and migration from older APIs.
+- **[Record access and bindings](https://github.com/andreyvit/evm/blob/main/kvo/_docs/ACCESS.md)** — typed properties, collections, inline fields, native bindings, ownership, and editing.
 - **[Storage compatibility](_docs/STORAGE-COMPATIBILITY.md)** — persisted formats, partial edits, indexes, and cross-version validation.
-- **[EVM](evm/README.md)** and **[Inside EVM](evm/_docs/EVMBook.md)** — language support, host APIs, execution limits, and implementation details.
-- **[Host binding generator](evm/evmbind/README.md)** — generated fields/calls and explicit record methods.
-- **[GoX](gox/README.md)** — template language, components, escaping, and rendering.
+- **[EVM](https://github.com/andreyvit/evm/blob/main/README.md)** and **[Inside EVM](https://github.com/andreyvit/evm/blob/main/_docs/EVMBook.md)** — language support, host APIs, execution limits, and implementation details.
+- **[Host binding generator](https://github.com/andreyvit/evm/blob/main/evmbind/README.md)** — generated fields/calls and explicit record methods.
+- **[GoX](https://github.com/andreyvit/evm/blob/main/gox/README.md)** — template language, components, escaping, and rendering.
 - **[Go package reference](https://pkg.go.dev/github.com/andreyvit/edb)** — exported database APIs; the checked-out branch is authoritative for these examples.
 
 For lower-level integration, `db.Bolt()` and `tx.BoltTx()` expose the bbolt database and transaction. They return `nil` for the in-memory backend.

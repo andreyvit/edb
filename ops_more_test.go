@@ -4,8 +4,8 @@ import (
 	"reflect"
 	"testing"
 
-	"github.com/andreyvit/edb/kvo"
-	"github.com/andreyvit/edb/kvo/codec/fast1"
+	"github.com/andreyvit/evm/kvo"
+	"github.com/andreyvit/evm/kvo/codec/fast1"
 )
 
 func TestAppendUintHelpers(t *testing.T) {

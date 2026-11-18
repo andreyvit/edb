@@ -113,8 +113,8 @@ access strategy.
 
 ## API and ownership
 
-Use [KVO access](../../kvo/_docs/ACCESS.md) for the supported API and
-[values](../../values/README.md) for the runtime carrier. `row2.Field` preserves
+Use [KVO access](https://github.com/andreyvit/evm/blob/main/kvo/_docs/ACCESS.md) for the supported API and
+[values](https://github.com/andreyvit/evm/blob/main/values/README.md) for the runtime carrier. `row2.Field` preserves
 unknown wire data; `values.Value` holds decoded scalar bits or typed payloads.
 
 The comparison used the API of its recorded revisions. Some example signatures

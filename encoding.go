@@ -5,7 +5,7 @@ import (
 	"fmt"
 	"reflect"
 
-	"github.com/andreyvit/edb/kvo/codec/msgpack"
+	"github.com/andreyvit/evm/kvo/codec/msgpack"
 )
 
 type encodingMethod int

@@ -13,7 +13,7 @@ import (
 	"strings"
 
 	"github.com/andreyvit/edb"
-	"github.com/andreyvit/edb/kvo"
+	"github.com/andreyvit/evm/kvo"
 	"github.com/prairiegroupinc/fire/bm"
 	"github.com/prairiegroupinc/fire/fdb"
 	"github.com/prairiegroupinc/fire/nm"

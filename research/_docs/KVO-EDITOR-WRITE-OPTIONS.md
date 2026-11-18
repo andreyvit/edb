@@ -59,8 +59,8 @@ Outputs: `/tmp/edb-editor-options-bench.txt` and
 Measured on the same machine and Go version, five interleaved samples of 200 ms
 per case. Modes run sequentially, rotating their order for each sample.
 
-The guest source is [write_options.go](../../evm/bench/testdata/write_options.go);
-the harness is [record_options_test.go](../../evm/bench/record_options_test.go).
+The guest source is [write_options.go](https://github.com/andreyvit/evm/blob/main/bench/testdata/write_options.go);
+the harness is [record_options_test.go](https://github.com/andreyvit/evm/blob/main/bench/record_options_test.go).
 Compilation, linking, binding, encoding, and editor warmup are outside timing.
 Each invocation performs 256 alternating zero/one assignments, reads the field
 back, accumulates a checksum, and validates it. Nested holds a child handle and

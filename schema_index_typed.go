@@ -1,6 +1,6 @@
 package edb
 
-import "github.com/andreyvit/edb/kvo"
+import "github.com/andreyvit/evm/kvo"
 
 func (t Table[Key]) IndexScan[IndexKey any](txh Txish, idx *Index[IndexKey]) RecordScan[Key] {
 	i := bindTypedIndex[IndexKey](t.typedTable, idx.IndexDef())

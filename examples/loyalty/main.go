@@ -10,10 +10,10 @@ import (
 	"path/filepath"
 
 	"github.com/andreyvit/edb"
-	"github.com/andreyvit/edb/evm"
-	"github.com/andreyvit/edb/evm/evmcompiler"
-	"github.com/andreyvit/edb/gox"
-	"github.com/andreyvit/edb/values"
+	"github.com/andreyvit/evm"
+	"github.com/andreyvit/evm/evmcompiler"
+	"github.com/andreyvit/evm/gox"
+	"github.com/andreyvit/evm/values"
 )
 
 // Guest Go files live under testdata so the native Go compiler leaves them alone.

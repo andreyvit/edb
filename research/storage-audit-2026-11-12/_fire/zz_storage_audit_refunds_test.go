@@ -3,8 +3,8 @@ package fdb
 import (
 	"fmt"
 	"github.com/andreyvit/edb"
-	"github.com/andreyvit/edb/kvo"
-	"github.com/andreyvit/edb/kvo/codec/msgpack"
+	"github.com/andreyvit/evm/kvo"
+	"github.com/andreyvit/evm/kvo/codec/msgpack"
 	"github.com/prairiegroupinc/fire/bm"
 	"github.com/prairiegroupinc/fire/bpub"
 	"github.com/prairiegroupinc/fire/bubbleflake"

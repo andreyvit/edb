@@ -39,7 +39,7 @@ for name, edb in [("old", old), ("new", repo)]:
         }""", code, flags=re.S)
     if not (edb / "kvo/codec/fast1").is_dir():
         code = code.replace("b.Prop(s.MustPropByCode(1))", "b.Prop(1)").replace("b.Prop(s.MustPropByCode(2))", "b.Prop(2)")
-        code = code.replace('\t"github.com/andreyvit/edb/kvo/codec/fast1"\n', "").replace("fast1.", "kvo.")
+        code = code.replace('\t"github.com/andreyvit/evm/kvo/codec/fast1"\n', "").replace("fast1.", "kvo.")
     (module / "main.go").write_text(code)
     (module / "go.mod").write_text(
         f"module compatibility\n\ngo 1.27.0\n\nrequire github.com/andreyvit/edb v0.0.0\nreplace github.com/andreyvit/edb => {edb}\n"

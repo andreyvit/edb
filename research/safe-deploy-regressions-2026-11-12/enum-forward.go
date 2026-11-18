@@ -7,8 +7,8 @@ import (
 	"fmt"
 	"reflect"
 
-	"github.com/andreyvit/edb/kvo"
-	wire "github.com/andreyvit/edb/kvo/codec/msgpack"
+	"github.com/andreyvit/evm/kvo"
+	wire "github.com/andreyvit/evm/kvo/codec/msgpack"
 	"github.com/prairiegroupinc/fire/bm/msocmon"
 	"github.com/prairiegroupinc/fire/bpub"
 	_ "github.com/prairiegroupinc/fire/nm"

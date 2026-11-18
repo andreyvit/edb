@@ -8,7 +8,7 @@ import (
 	"fmt"
 	"reflect"
 
-	"github.com/andreyvit/edb/kvo"
+	"github.com/andreyvit/evm/kvo"
 	"github.com/prairiegroupinc/fire/bm"
 	"github.com/prairiegroupinc/fire/bm/msocmon"
 	"github.com/prairiegroupinc/fire/fdb"

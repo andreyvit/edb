@@ -3,7 +3,7 @@ package edb
 import (
 	"log/slog"
 
-	"github.com/andreyvit/edb/kvo/codec/fast1"
+	"github.com/andreyvit/evm/kvo/codec/fast1"
 )
 
 func (tx *Tx) KVGet(tbl *KVTable, key []byte) fast1.ImmutableMap {
