@@ -620,4 +620,4 @@ Tests live beside their implementation. Run `gofmt` on Go changes; use both full
 
 ## License
 
-Copyright (c) 2023 Andrey Tarantsov. Published under the [MIT license](LICENSE).
+Copyright (c) 2023 Andrey Tarantsov. Published under the [Zero-Clause BSD license](LICENSE).
