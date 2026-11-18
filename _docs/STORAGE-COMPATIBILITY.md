@@ -6,7 +6,7 @@ Ordinary tables default to MessagePack row payloads. Registering record access
 or a model does not change persisted storage. Fast2/Compact2 require explicit
 storage configuration; converting existing rows is a separate operation. Fast1
 snapshots and application-defined KV payloads retain their own formats. See
-[record APIs and codec migration](RECORD-API.md#migrating-codec-specific-adapters).
+[record APIs and storage formats](RECORD-API.md#untyped-operations-indexers-and-storage-formats).
 
 The database primary key is separate from the record payload. Index and migration
 callbacks receive it explicitly, and native row reads restore it. If a storage
@@ -38,11 +38,8 @@ explicit nil token; decoding must use an addressable destination and distinguish
 that token from absent input.
 
 Presence is distinct from zero. Named timestamp types use the same conversion
-rules for reads and presence checks. Native and MessagePack JSON conversion
-traverse collections directly and preserve nil child entries as JSON null;
-present empty containers remain empty. `TryToJSON` returns conversion errors.
-Packed storage has its own representability rules and rejects nil collection
-entries. JSON support does not imply that a value can be converted to row2.
+rules for reads and presence checks. Fast2 and Compact2 have their own
+representability rules and reject nil collection entries.
 
 Application write validation must enforce domain-specific requirements such as
 nonnil product variants or coupon elements. Generic record access can represent

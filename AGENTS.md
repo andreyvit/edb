@@ -7,14 +7,15 @@ Keep business logic in ordinary loops; keep storage contracts explicit.
 
 - Root `edb`: database, tables, schemas, indexes, transactions and row envelopes.
 - `edbindexing`: indexing helpers. `mmap`: platform memory-map helpers.
-- `examples/loyalty`: runnable application using tables, KVO, EVM and GoX.
+- `examples/loyalty`: runnable application: tables, indexes, scans, edits; also runs a script and a template.
 - `internal/evmbench`: benchmarks and tests that run EVM scripts over real tables.
-- `internal/statrow`: generated KVO test model; `go generate ./internal/statrow`.
+- `internal/statrow`: generated test model; `go generate ./internal/statrow`.
 - `research`: experiments and benchmark controls, not application APIs.
 
-KVO (models, records, row codecs), `values`, `nativebind`, EVM and GoX live in
-`github.com/andreyvit/evm`. EDB imports that module; it never imports EDB. Put a
-test that needs both a database and a script here.
+Models, records and row codecs (KVO) come from `github.com/andreyvit/evm`, with
+`values`, `nativebind` and the EVM script runtime. EDB imports that module; it
+never imports EDB. Document those packages there, not here. Put a test that
+needs both a database and a script here.
 
 Keep tests beside code. Keep package entry docs in `README.md`; other Markdown
 belongs in root `_docs/` or `<component>/_docs/`. Use descriptive filenames.

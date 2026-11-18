@@ -14,7 +14,7 @@ factory receives the new transaction each time and must return the same query.
 ```go
 var total int64
 for chunk := range edb.ReadChunks(db, 500, func(tx *edb.Tx) edb.RecordScan[uint64] {
-    return CustomersByTag.Exact(tx, "vip")
+    return Customers.ExactIndexScan(tx, customersByTagIndex, "vip")
 }) {
     for id, customer := range chunk.Entries() {
         // The chunk implements Txish, so both reads use its transaction.
@@ -51,7 +51,7 @@ chunks with `Rows()` and `(key, *Customer)` entries. Both forms have `Keys()`,
 - The loop body holds a reader. Perform writes outside it; use explicit chunks
   for read-then-write batches.
 - Records, raw keys, strings, and collections borrowed from a record must not
-  escape the chunk's transaction. Use `kvo.Own()` or the collection's owned
+  escape the chunk's transaction. Use the record's `Own()` or the collection's owned
   operation before retaining them. Decoded native rows and typed keys are owned.
 
 **Each chunk sees a new snapshot.** Inserts behind the bookmark are missed;
@@ -71,7 +71,7 @@ var after edb.ScanBookmark
 for {
     more := false
     db.Read(func(tx *edb.Tx) {
-        page := CustomersByTag.Exact(tx, "vip").Resume(after).Chunk(500)
+        page := Customers.ExactIndexScan(tx, customersByTagIndex, "vip").Resume(after).Chunk(500)
         for id, customer := range page.Entries() {
             writeCustomer(id, customer) // Consume borrowed fields here.
         }
@@ -153,9 +153,9 @@ entry was deleted between transactions.
 
 ```go
 db.Read(func(tx *edb.Tx) {
-    vip := CustomersByTag.Exact(tx, "vip").KeyCursor()
-    staff := CustomersByTag.Exact(tx, "staff").KeyCursor()
-    subscribed := CustomersByTag.Exact(tx, "newsletter").KeyCursor()
+    vip := Customers.ExactIndexScan(tx, customersByTagIndex, "vip").KeyCursor()
+    staff := Customers.ExactIndexScan(tx, customersByTagIndex, "staff").KeyCursor()
+    subscribed := Customers.ExactIndexScan(tx, customersByTagIndex, "newsletter").KeyCursor()
 
     for id := range vip.Union(staff).Intersect(subscribed).Keys() {
         customer := Customers.Get(tx, id) // First row fetch for this candidate.
@@ -193,8 +193,8 @@ Do not save or delete rows while walking an index those writes can change.
 Materialize owned keys first, then reload and save through the domain helper:
 
 ```go
-db.Write(func(tx *edb.Tx) {
-    ids := slices.Collect(CustomersByTag.Exact(tx, "vip").Keys())
+db.Write(edb.TxMetadata{}, func(tx *edb.Tx) {
+    ids := slices.Collect(Customers.ExactIndexScan(tx, customersByTagIndex, "vip").Keys())
     for _, id := range ids {
         edit := Customers.Edit(tx, id)
         if edit == nil {

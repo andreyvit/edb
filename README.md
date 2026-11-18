@@ -1,10 +1,10 @@
 # EDB
 
-**An embedded database for Go, with shared data models, Go scripting, and HTML templates.**
+**An embedded document database for Go, stored in bbolt.**
 
 [![Go reference](https://pkg.go.dev/badge/github.com/andreyvit/edb.svg)](https://pkg.go.dev/github.com/andreyvit/edb)
 
-EDB stores Go structs in [bbolt](https://github.com/etcd-io/bbolt). KVO reads their fields without decoding the whole row; EVM runs Go scripts; GoX renders Go-and-HTML templates. Those three live in the [evm](https://github.com/andreyvit/evm) module, which EDB builds on. Use each on its own or together.
+EDB stores Go structs in a [bbolt](https://github.com/etcd-io/bbolt) file inside your process. You define rows, keys and indexes in Go, and query them with loops. Readers run concurrently; writes run one at a time.
 
 ## Why?
 
@@ -19,67 +19,29 @@ To realize those benefits, you need an efficient database:
 
 Keep the data in your process. Avoid a network round trip for every lookup. EDB uses a memory-mapped bbolt file, concurrent readers and one writer. Replication, failover and service boundaries remain application decisions.
 
-That also makes EDB a darn good target for AI-written code. An agent can read the Go types, write an ordinary loop, and test the result. Less time translating business rules into a query language; fewer layers to misunderstand. The same small, explicit pieces that help a person move fast help an agent too.
+The same holds for AI-written code. An agent reads the Go types, writes an ordinary loop, and tests the result.
 
-EVM takes this further: let an AI write a plugin, compile and check it, then load it into the running application. Change a reward rule, add a report, or customize a workflow without rebuilding the host. KVO supplies typed access to data; GoX supplies templates. The host chooses the APIs the plugin can call and the execution limits it gets. Review, activation and permissions remain application policy—generated code does not get unrestricted access to the process.
+## Install
 
-With EVM, **Go doubles as EDB's query language**. The host can offer a call that runs a one-off script with access to the entire database. Query, join, aggregate, or update rows with ordinary Go. Use the same models and helpers as the application, without turning every new question into a new host endpoint.
-
-## How the pieces fit
-
-| Component | What it does | A typical use |
-| --- | --- | --- |
-| [`edb`](https://pkg.go.dev/github.com/andreyvit/edb) | Transactions, tables, primary keys, secondary indexes, and schema migrations | Find a customer by email; update a balance atomically |
-| [`kvo`](https://github.com/andreyvit/evm/blob/main/kvo/README.md) | Logical models and typed property access over encoded rows or native Go structs | Sum two fields across a large scan without decoding every customer |
-| [`evm`](https://github.com/andreyvit/evm/blob/main/README.md) + [`evm/evmcompiler`](https://github.com/andreyvit/evm/tree/main/evmcompiler) | Compile a supported subset of Go to an embedded register VM | Run an application-defined reward rule against a customer |
-| [`gox`](https://github.com/andreyvit/evm/blob/main/gox/README.md) | Compile Go functions containing HTML into EVM programs | Render a customer card with contextual escaping |
-| [`values`](https://github.com/andreyvit/evm/blob/main/values/README.md) + [`nativebind`](https://github.com/andreyvit/evm/tree/main/nativebind) | Shared runtime values, type information, and native field operations | Pass records between KVO and EVM; share generated Go field access |
-| [`evm/evmbind`](https://github.com/andreyvit/evm/blob/main/evmbind/README.md) | Expose Go APIs to scripts and generate direct call/field bindings | Let scripts call selected application services or registered model helpers |
-
-A **KVO model** defines a record type: its properties, their types, and stable numeric codes. EDB can store rows of that type; EVM can expose it as a script type, including for values that never enter a database.
-
-A **record** is one value of that type. Its data can be a native Go struct, decoded memory, or bytes encoded as MessagePack, Fast2, or Compact2. The same property accesses work across these representations.
-
-```mermaid
-flowchart LR
-    Go[Native Go code] --> DB[EDB transactions and indexes]
-    DB -->|record views| KVO[KVO models and records]
-    Go -->|typed properties| KVO
-    Scripts[Go scripts] --> EVM[EVM]
-    Templates[GoX templates] --> EVM
-    EVM -->|model fields| KVO
-```
-
-## Getting started
-
-**Go 1.27+**. Install the API described here from the `kvo` branch:
+Requires Go 1.27 or later.
 
 ```sh
-go get github.com/andreyvit/edb@kvo
+go get github.com/andreyvit/edb
 ```
 
-For a complete example, run this from a checkout:
+Run the example from a checkout:
 
 ```sh
 go run ./examples/loyalty
 ```
 
-The [loyalty example](examples/loyalty/main.go) creates a temporary database, inserts three customers, compares struct and KVO reads, runs a reward rule, renders HTML, and redeems points. It removes the database when finished. Its output includes:
+Most snippets below come from that [example](examples/loyalty). They use two helpers defined in its source: `must` returns a value or panics on an error, and `ensure` panics on an error.
 
-```text
-Alice & Bob: 1000 points
-VIP balance (Go structs): 1500
-VIP balance (KVO): 1500
-VIP bonus (EVM): 100
-```
+## Usage
 
-The examples below build up that application. The complete [model declarations](examples/loyalty/model.go), [Go script](examples/loyalty/testdata/bonus.go), and [GoX template](examples/loyalty/testdata/card.gox) are executable sources, covered together by an [example test](examples/loyalty/main_test.go).
+### Define rows and indexes
 
-## Database
-
-### Define rows and indexes in Go
-
-The first field of a row is its primary key. A key can be a scalar or a struct containing a composite key. `msgpack:"-"` keeps the key out of the value payload; EDB restores it when decoding a Go row. The `kvo` tags below map fields to the model introduced later.
+A row is a struct. Its first field is the primary key: a scalar, or a struct for a composite key. Mark the key `msgpack:"-"` to keep it out of the stored value; EDB restores it when it decodes a row.
 
 ```go
 type Customer struct {
@@ -92,132 +54,7 @@ type Customer struct {
 }
 ```
 
-An indexed table declares a KVO model and callbacks that yield index keys. The [model below](#declare-properties-once) supplies the typed properties; the same callback reads native rows and encoded records:
-
-```go
-var (
-    DBSchema = &edb.Schema{}
-    customersByEmailIndex *edb.Index[string]
-    customersByTagIndex   *edb.Index[string]
-
-    CustomersTable = edb.DefineTable(DBSchema, "customers", CustomerModel, func(b *edb.TableBuilder[uint64]) {
-        customersByEmailIndex = b.AddIndex("by_email", edbindexing.ByFieldIfNonZero(Customer_Email), edb.IndexOptDeprecatedUnique)
-        customersByTagIndex = b.AddIndex("by_tag", edbindexing.ByScalarList(Customer_Tags))
-    })
-
-    CustomerRows = CustomersTable.Rows[Customer]()
-)
-```
-
-`edbindexing` supplies `ByField` (including zero), `ByFieldIfNonZero`, `ByTimeFieldIfNonZero` (using `IsZero`), and `ByScalarList`. Pass a callback directly for compound keys or domain-specific conditions.
-
-One row can contribute several entries to an index, or none. This gives you tag indexes, filtered indexes, and compound keys without a query language. EDB maintains the entries when you update or delete the row.
-
-### Open, write, read
-
-Open a persistent file during application startup, and close it at shutdown:
-
-```go
-db, err := edb.Open("customers.db", DBSchema, edb.Options{})
-if err != nil {
-    return err
-}
-defer db.Close()
-```
-
-Use `edb.InMemory` as the path for the in-memory backend, useful in tests. The runnable example uses a temporary file to exercise bbolt.
-
-Every operation runs inside a transaction. `true` opens a write transaction; `false` opens a read transaction. `Put` inserts or replaces the row at its primary key:
-
-```go
-err = db.Tx(true, func(tx *edb.Tx) error {
-    CustomerRows.Put(tx, &Customer{
-        ID: 101, FirstName: "Alice & Bob", Email: "alice@example.com",
-        Tags: []string{"vip", "newsletter"},
-        PointsEarned: 1250, PointsRedeemed: 250,
-    })
-    return nil
-})
-if err != nil {
-    return err
-}
-```
-
-Read by primary key or by an index:
-
-```go
-err = db.Tx(false, func(tx *edb.Tx) error {
-    customer := CustomerRows.Get(tx, 101)
-    if customer == nil {
-        return fmt.Errorf("customer not found")
-    }
-    fmt.Println(customer.FirstName) // Alice & Bob
-
-    id, byEmail := CustomerRows.Lookup(tx, customersByEmailIndex, "alice@example.com")
-    if byEmail == nil {
-        return fmt.Errorf("email not found")
-    }
-    fmt.Println(id) // 101
-    return nil
-})
-if err != nil {
-    return err
-}
-```
-
-Both reads return owned Go structs, or `nil` when absent. To delete by key, call `CustomerRows.Delete(tx, 101)` inside a write transaction; it returns whether a row was deleted.
-
-Returning an error from a write callback rolls back its changes. Check the error from `db.Tx`, including commit failures. Write callbacks use bbolt batching and can be retried: keep external effects such as sending email outside the callback, after a successful commit. `db.Read` and `db.Write` are convenience forms that panic on errors.
-
-### Query with an index and a loop
-
-Calculate the total available points for customers tagged `vip`:
-
-```go
-func balanceFromStructs(tx *edb.Tx, tag string) int64 {
-    var total int64
-    for customer := range CustomerRows.ExactIndexScan(tx, customersByTagIndex, tag).Rows() {
-        total += customer.PointsEarned - customer.PointsRedeemed
-    }
-    return total
-}
-```
-
-Use `CustomerRows.Scan(tx).Rows()` to visit every customer. Table and index handles provide `Exact`, inclusive `Range`, `From`/`After`, and `Through`/`Before`; append `.Reversed()` to reverse the order. For example:
-
-```go
-for id, customer := range CustomerRows.ExactIndexScan(tx, customersByTagIndex, "vip").Reversed().Entries() {
-    // Export, aggregate, or join to another table using id.
-    fmt.Println(id, customer.Email)
-}
-```
-
-`slices.Collect(scan.Rows())` collects decoded rows when you need them all in memory. For aggregation or streaming, range over the iterator directly. Scans are reusable descriptions: each iteration opens a new cursor in the same transaction, including after an early `break`. `Keys()` reads primary keys without fetching row payloads.
-
-For bounded reads, use `edb.ReadChunks(db, 500, query)` with a factory returning a
-`RecordScan` or `RowScan`. Each chunk has its own read transaction and can be
-passed directly to other table operations for joins. For application-controlled
-transactions, use `scan.Resume(bookmark).Chunk(500)`. Bookmarks own the complete
-index-and-primary-key position, including for reverse scans. Reopening between
-chunks changes the snapshot. See [resumable scans, key-set composition, and
-keys-first updates](_docs/SCANS.md) for examples and ownership rules.
-
-`Lookup` returns the primary key and the first matching row in storage order, even for a nonunique index. Use `Exact(...).Entries()` for every match. `LookupKey` returns `(key, found)` without reading the row. Keys can be strings, named scalar types, or structs containing composite keys; each handle validates its declared types at construction.
-
-Dynamic consumers can use `Table.ScanIndexDef`, `TryLookupIndexDef`, and
-`LookupKeyIndexDef` with an `IndexDef`. These retain the declared primary-key
-type and use the native scan and lookup implementation. Lookups take a
-`reflect.Value` of the declared index-key type, available through
-`IndexDef.KeyType()`. Scans take the same `ScanOptions` as `Tx.IndexScan`;
-typed callers normally use the generic index methods instead.
-
-## KVO
-
-KVO separates **the model**, **the stored format**, and **how you access a value**. You can read a few fields directly from a stored row, decode once for repeated access, or wrap an existing Go struct. The application-facing property API stays the same.
-
-### Declare properties once
-
-Register properties with stable codes and types, then include them in a model. These declarations belong at package scope or in application initialization, not inside a request or scan:
+A table also needs a model: the list of the row's properties, each with a type and a stable numeric code. EDB uses the model to read single fields of a stored row without decoding the row, including in index callbacks. Models, properties and records come from KVO, a package of the [evm](https://github.com/andreyvit/evm) module; see the [KVO documentation](https://github.com/andreyvit/evm/blob/main/kvo/README.md) for that API.
 
 ```go
 var (
@@ -241,41 +78,133 @@ var (
 )
 ```
 
-`customer:first_name` is the globally qualified property name; `first_name` is its local name within the customer model. A field can use either spelling in its `kvo` tag. Reuse a property across models when it has the same meaning and type. Registration panics on code/name collisions, including ambiguous local names within a model. Treat persistent codes as schema identifiers: do not renumber them or reuse retired codes for a different meaning.
+Property codes are written to disk by the Fast2 and Compact2 formats. Do not renumber them, and do not reuse a retired code.
 
-`kvo` here is `github.com/andreyvit/evm/kvo`; `values` is its sibling package. The [complete model file](examples/loyalty/model.go) includes all imports.
-
-### Attach the model to a table
-
-Pass the model after the table name. Its first registered native type supplies the storage binding; the builder specifies only the key type. MessagePack is the default storage format:
+`DefineTable` registers a table in a schema. The type parameter of `TableBuilder` is the primary key type; it must match the first field of the row struct.
 
 ```go
-table := edb.DefineTable(DBSchema, "customers", CustomerModel, func(b *edb.TableBuilder[uint64]) {
-    // Indexes, indexer, migrations, and other table settings.
-})
+var (
+    DBSchema              = &edb.Schema{}
+    customersByEmailIndex *edb.Index[string]
+    customersByTagIndex   *edb.Index[string]
+
+    Customers = edb.DefineTable(DBSchema, "customers", CustomerModel, func(b *edb.TableBuilder[uint64]) {
+        b.SetRecordStorage(edb.RecordStorage{Format: edb.Fast2})
+        customersByEmailIndex = b.AddIndex("by_email", edbindexing.ByFieldIfNonZero(Customer_Email))
+        customersByTagIndex = b.AddIndex("by_tag", func(_ *edb.Tx, _ values.Value, r kvo.Record, yield func(string)) {
+            for tag := range r.Get(Customer_Tags).Iter() {
+                yield(tag)
+            }
+        })
+    })
+    CustomerRows = Customers.Rows[Customer]()
+)
 ```
 
-To store new rows in Fast2, add this inside the definition callback:
+`Customers` is a `*edb.Table[uint64]`: it reads and writes rows as records. `CustomerRows` reads and writes the same rows as `*Customer` structs. Both accept the same keys and indexes.
+
+An index callback receives the row as a record and yields index keys. One row can yield several keys, or none. That covers tag indexes, filtered indexes and compound keys (yield a struct). EDB updates index entries when a row is saved or deleted.
+
+- [`edbindexing`](edbindexing/indexing.go) has callbacks for common cases: `ByField`, `ByFieldIfNonZero`, `ByTimeFieldIfNonZero`, `ByScalarList`.
+- The callback must not keep the record or the primary key after it returns.
+- A nil callback leaves the index to one table-wide callback set with `b.SetIndexer`.
+- A new index on a table that already has rows is not filled from those rows. Pass `edb.IndexInitialFillModeBlocking` to `AddIndex` to fill it when the database opens, or call `tx.Reindex(table, index)`.
+- An index that is no longer declared is deleted when the database opens.
+
+### Open a database
 
 ```go
-b.SetRecordStorage(edb.RecordStorage{
-    Format: edb.Fast2,
-})
+db := must(edb.Open("customers.db", DBSchema, edb.Options{}))
+defer db.Close()
 ```
 
-The example uses Fast2. Index callbacks read MessagePack, Fast2, Compact2, or an already-available native row. Indexing never requires decoding an encoded row into its Go struct.
+Open the database once at startup. Pass `edb.InMemory` as the path for an in-memory database, for example in tests. `Options.IsTesting` turns off fsync and turns on extra consistency checks.
 
-`b.AddIndex` creates and registers each index, returning its handle. A nil callback leaves population to a shared `b.SetIndexer`. `IndexOptDeprecatedUnique` preserves the old one-row-per-key layout and last-write-wins behavior; it does not enforce uniqueness. The table model can expose a subset of an existing row; `RecordStorage` requires a complete storage binding. Supply optional field mappings through `model.RegisterNativeType` when adding tags is impractical. See the [binding guide](https://github.com/andreyvit/evm/blob/main/kvo/_docs/ACCESS.md).
+### Transactions
 
-### Read fields without decoding the row
-
-`DefineTable` returns `*Table[Key]`; `AddIndex` returns `*Index[IndexKey]`. Tables provide record access directly. Index queries take the table, which supplies the primary-key type:
+Every operation needs a transaction. `db.Tx` runs a callback in a write transaction (`true`) or a read transaction (`false`):
 
 ```go
-id, customer := CustomersTable.Lookup(tx, customersByEmailIndex, "alice@example.com")
+ensure(db.Tx(edb.TxMetadata{Kind: "example:seed"}, true, func(tx *edb.Tx) error {
+    CustomerRows.Put(tx, &Customer{
+        ID: 101, FirstName: "Alice & Bob", Email: "alice@example.com",
+        Tags: []string{"vip", "newsletter"}, PointsEarned: 1250, PointsRedeemed: 250,
+    })
+    return nil
+}))
 ```
 
-The native handles use `.Rows()` and return `*Customer`; record handles use `.Records()` and return `kvo.Record`. Both provide `.Entries()` and `.Keys()`. Shared calculations need only a record:
+- An error returned from a write callback rolls back its writes. `db.Tx` returns that error, or the commit error.
+- A panic in a write callback rolls back too; `db.Tx` returns it as an error.
+- EDB can run a write callback more than once, because bbolt batches concurrent writers. Send email and make other outside calls after `db.Tx` returns.
+- `TxMetadata` labels the transaction with a `Kind` and a `Tenant`. `Options.ObserveTransaction` receives the labels and the duration of every write transaction. The zero value is valid.
+
+`db.Read(func(tx *edb.Tx))` and `db.Write(metadata, func(tx *edb.Tx))` are the forms without an error result. `db.Write` panics if the commit fails.
+
+Table methods accept a `*edb.Tx` or any value with a `DBTx() *edb.Tx` method, so a request context that carries the transaction works as well.
+
+### Write and read rows
+
+```go
+CustomerRows.Put(tx, &Customer{ID: 102, FirstName: "Maria", Email: "maria@example.com"})
+
+customer := CustomerRows.Get(tx, 101) // *Customer, or nil
+id, byEmail := CustomerRows.Lookup(tx, customersByEmailIndex, "alice@example.com")
+found := CustomerRows.Exists(tx, 103)
+deleted := CustomerRows.Delete(tx, 103)
+```
+
+- `Put` inserts the row or replaces the row with the same key. It reports whether stored data changed.
+- `Get` and `Lookup` return a struct that you own, or `nil`.
+- `Lookup` returns the primary key and the first row for an index key. Indexes are not unique; use a scan to visit every match. `LookupKey` returns the primary key without reading the row.
+- These methods panic on storage errors. `TryGet` and `TryLookup` return the error, and the row's `ValueMeta` (schema version and modification count).
+
+### Scan
+
+A scan is a loop over a table or an index. This one sums the points of every customer with a tag:
+
+```go
+func balanceFromStructs(tx *edb.Tx, tag string) int64 {
+    var total int64
+    for customer := range CustomerRows.ExactIndexScan(tx, customersByTagIndex, tag).Rows() {
+        total += customer.PointsEarned - customer.PointsRedeemed
+    }
+    return total
+}
+```
+
+| Scan | By primary key | By index |
+| --- | --- | --- |
+| Everything | `Scan(tx)` | `IndexScan(tx, idx)` |
+| One key | `Exact(tx, key)` | `ExactIndexScan(tx, idx, key)` |
+| `lower` through `upper`, inclusive | `Range(tx, lower, upper)` | `RangeIndexScan(tx, idx, lower, upper)` |
+| `>= key`, `> key` | `From`, `After` | `IndexScanFrom`, `IndexScanAfter` |
+| `<= key`, `< key` | `Through`, `Before` | `IndexScanThrough`, `IndexScanBefore` |
+| First components of a composite key | `Prefix(tx, key, n)` | `PrefixIndexScan(tx, idx, key, n)` |
+
+Add `.Reversed()` for descending order. Then choose what to iterate:
+
+```go
+for id, customer := range CustomerRows.ExactIndexScan(tx, customersByTagIndex, "vip").Reversed().Entries() {
+    fmt.Println(id, customer.Email)
+}
+ids := slices.Collect(CustomerRows.Scan(tx).Keys())
+```
+
+- `Rows()` yields rows, `Entries()` yields primary keys with rows, `Keys()` yields primary keys without reading rows.
+- A scan value describes a query. Each `range` opens a new cursor in the same transaction.
+- `Prefix` counts key components. It does not match string prefixes.
+- Do not save or delete rows while you scan an index that those writes change. Collect the keys first, then write.
+
+`scan.Raw()` returns a cursor with `Next()`, for loops that need the encoded key (`RawKey()`) or the row's metadata (`Meta()`).
+
+When the index is known only at run time, use `Table.ScanIndexDef`, `TryLookupIndexDef` and `LookupKeyIndexDef` with an `*edb.IndexDef`. The lookups take the key as a `reflect.Value` of type `IndexDef.KeyType()`.
+
+For a join, call `Get` on another table inside the loop. For reads too large for one transaction, `edb.ReadChunks` opens a new read transaction per chunk, and `scan.Resume(bookmark).Chunk(n)` continues a scan in a later transaction. `scan.KeyCursor()` supports `Union` and `Intersect` over primary keys before any row is read. See [scans](_docs/SCANS.md).
+
+### Read fields without decoding a row
+
+`CustomerRows` decodes every field of every row it returns. `Customers` returns a record instead: a handle to the stored bytes that reads only the properties you ask for.
 
 ```go
 func PointBalance(r kvo.Record) int64 {
@@ -284,42 +213,21 @@ func PointBalance(r kvo.Record) int64 {
 
 func balanceFromRecords(tx *edb.Tx, tag string) int64 {
     var total int64
-    for customer := range CustomersTable.ExactIndexScan(tx, customersByTagIndex, tag).Records() {
+    for customer := range Customers.ExactIndexScan(tx, customersByTagIndex, tag).Records() {
         total += PointBalance(customer)
     }
     return total
 }
 ```
 
-`Get(Customer_PointsEarned)` returns `int64`. String properties return strings; typed list properties return `kvo.List[T]`. No `AsInt` conversion is needed:
+`Customers` has the same reads and scans as `CustomerRows`. `Get` and `Lookup` return a `kvo.Record`; check `r.Missing()` instead of `nil`. Scans yield `Records()`, `Entries()` and `Keys()`. A record read works on every storage format.
 
-```go
-r := CustomersTable.Get(tx, 101)
-if r.Missing() {
-    return fmt.Errorf("customer not found")
-}
-name := r.Get(Customer_FirstName) // string
-list := r.Get(Customer_Tags)     // kvo.List[string]
-fmt.Println(name, list.Len())
-for tag := range list.Iter() {
-    fmt.Println(tag)
-}
-tags := list.Slice() // allocate a Go slice when you actually need one
-fmt.Println(strings.Join(tags, ", "))
-```
-
-`Iter()` is a single-pass, range-over-function iterator; call it again for another traversal. Child objects and lists of objects can also be borrowed as records, so you can keep using their own typed properties. Low-level `GetValue(code)` / `SetValue(code, value)` use the shared `values.Value` carrier. `GetPathValue(path)` and `FastSetPathValue(path, value)` handle nested paths; the fast setter accepts precomputed write options for callers such as EVM.
-
-A `kvo.Record` is a **16-byte handle** on 64-bit platforms. It carries data and shared representation metadata, not a decoded copy of every field. Ordinary scalar reads and borrowed list traversal can allocate nothing after setup. MessagePack access scans encoded fields; Fast2 and Compact2 use their own field layouts.
-
-### Edit inside a write transaction
-
-A record edit remembers the table, primary key, and revision it was opened with. Validate the business operation, set typed properties, and save:
+### Edit a row in a write transaction
 
 ```go
 func redeem(db *edb.DB, id uint64, points int64) error {
-    return db.Tx(true, func(tx *edb.Tx) error {
-        edit := CustomersTable.Edit(tx, id)
+    return db.Tx(edb.TxMetadata{}, true, func(tx *edb.Tx) error {
+        edit := Customers.Edit(tx, id)
         if edit == nil {
             return fmt.Errorf("customer %d not found", id)
         }
@@ -328,305 +236,216 @@ func redeem(db *edb.DB, id uint64, points int64) error {
             return fmt.Errorf("cannot redeem %d points from a balance of %d", points, balance)
         }
         edit.Set(Customer_PointsRedeemed, edit.Get(Customer_PointsRedeemed)+points)
-        CustomersTable.Save(tx, edit)
+        Customers.Save(tx, edit)
         return nil
     })
 }
 ```
 
-Saving maintains indexes and checks the edit's revision. Edits use copy-on-write or native editing according to the representation; editing and saving can allocate. Use `CustomersTable.New(tx, key)` and `CustomersTable.Save(tx, edit)` to prepare and save an insert with an explicit primary key. `CustomersTable.Put(tx, key, r)` replaces a whole record; `CustomersTable.Delete(tx, key)` removes one. These operations use the same write and index maintenance paths as native rows.
+- `Edit` opens a private copy of the row, or returns `nil`. `New` prepares an insert under a key. `EditOrCreate` does one or the other.
+- `Save` writes the edit and updates the indexes. It reports whether stored data changed. It panics if the row was written again after the edit was opened; `TrySave` returns that error.
+- An edit changes only the properties you set. Fields of a MessagePack row that the model does not list stay as they are.
+- `Customers.Put(tx, key, record)` replaces a whole row. `PutChecked` replaces it only if its `ValueMeta` still matches the one from `TryGet`.
+- `Customers.Delete(tx, key)` deletes a row.
 
-Record operations panic on errors by default. Use `Try...` forms where you want to handle errors explicitly. Advanced database reads also return metadata:
+### Keys and lifetimes of records
 
-```go
-r, meta, err := CustomersTable.TryGet(tx, 101)
-if err != nil {
-    return err
-}
-// r.Missing() distinguishes absence; meta has SchemaVer and ModCount.
-if !r.Missing() {
-    fmt.Println("stored schema:", meta.SchemaVer, "revision:", meta.ModCount)
-}
-```
-
-### Keep keys and lifetimes explicit
-
-A record does **not** implicitly contain its database primary key. Our `Customer` model omits `ID`, because it is not stored in the payload. Keep the lookup ID, take the key returned by `Lookup`, or iterate over entries:
+A record does not hold its primary key, unless the model declares a primary key property. Keep the key you passed to `Get`, take it from `Lookup`, or iterate `Entries()`:
 
 ```go
-for id, customer := range CustomersTable.Scan(tx).Entries() {
+for id, customer := range Customers.Scan(tx).Entries() {
     fmt.Println(id, PointBalance(customer))
 }
 ```
 
-For example, daily statistics can use a composite primary key:
+A record borrows memory from its transaction. So do the strings and lists you read from it. Do not use them after the transaction ends. To keep a record longer, copy it first:
+
+```go
+var saved kvo.Record
+db.Read(func(tx *edb.Tx) {
+    saved = Customers.Get(tx, 101).Own()
+})
+fmt.Println(saved.Get(Customer_FirstName))
+```
+
+- `Own()` copies the stored bytes without decoding them. `Clone()` makes a deep copy that shares nothing with the original.
+- Rows from `CustomerRows` and keys from `Keys()` and `Entries()` are ordinary Go values. You own them.
+- To see the current state in a later transaction, keep the key and read the row again.
+
+The [KVO access guide](https://github.com/andreyvit/evm/blob/main/kvo/_docs/ACCESS.md) covers lists, maps, nested records and the cost of each way to read a record.
+
+### Composite keys
+
+A struct key is stored as a tuple of its fields, in order:
 
 ```go
 type StatsKey struct {
     CustomerID uint64
-    Day        string
+    Day        string // YYYY-MM-DD sorts by date
 }
 
-// statsTable is defined with TableBuilder[StatsKey] and a model.
-stats := statsTable
-for id, customer := range CustomersTable.ExactIndexScan(tx, customersByTagIndex, "vip").Entries() {
-    day := stats.Get(tx, StatsKey{id, "2026-11-10"})
-    if !day.Missing() {
-        fmt.Println(customer.Get(Customer_FirstName), day.Get(orders))
-    }
+for key := range stats.Prefix(tx, StatsKey{CustomerID: 101}, 1).Keys() {
+    fmt.Println(key.Day)
 }
 ```
 
-The [complete, tested join example](examples/loyalty/joins_test.go) includes the statistics model and table. `stats.Prefix(tx, StatsKey{CustomerID: id}, 1).Entries()` visits that customer's days. `Prefix` takes a count of tuple components; it does not perform string-prefix matching. Use `GetRaw` only when you already have an encoded primary key.
+`stats` is a table declared with `edb.TableBuilder[StatsKey]`. The [join example](examples/loyalty/joins_test.go) declares it and joins it with customers.
 
-Typed handles return the declared primary-key type, including strings and composite structs. For low-level cursor access, `UintKey()` supports unsigned scalar keys. `Key()` returns a decoded `any` for general keys; `RawKey()` returns borrowed encoded key bytes. Index cursors expose the row's primary key through these methods too. For a join with the same key encoding, `tx.GetRecordByKeyRaw(otherTable, c.RawKey())` avoids boxing a Go key.
+### Single values
 
-Encoded records, strings, and list elements borrow storage from their transaction. Copy a record before retaining it beyond that transaction:
+A map holds named values that are not rows, such as settings or a job's position:
 
 ```go
-var saved kvo.Record
-err = db.Tx(false, func(tx *edb.Tx) error {
-    saved = CustomersTable.Get(tx, 101).Own()
-    return nil
-})
-if err != nil {
-    return err
-}
-fmt.Println(saved.Get(Customer_FirstName)) // safe after the transaction closes
-```
-
-`Own()` retains encoded data without decoding; it can return an already native object unchanged. Use `Clone()` for an independent snapshot, including native structs, before hypothetical edits. Keep a key or `edb.Ref` and reload when you want current state from a new transaction.
-
-`list.Slice()` copies the slice but its elements can still borrow storage. Use `list.OwnedSlice()` for retained strings/bytes or owned record elements, and `recordList.CloneSlice()` for independent records. See the [ownership contracts](https://github.com/andreyvit/evm/blob/main/kvo/_docs/ACCESS.md#lifetimes-and-compatibility). These operations run at explicit boundaries; ordinary reads have no per-read expiry check.
-
-Read sparse fields directly. For repeated access, `Fastest()` returns a decoded Go struct when bound, or indexed memory otherwise. `Fast()` keeps Fast2 and materializes other formats. Neither promises an independent snapshot; use `Clone()` for that.
-
-See [KVO access](https://github.com/andreyvit/evm/blob/main/kvo/_docs/ACCESS.md) for native bindings, typed collections, ownership and decode costs.
-
-## EVM
-
-EVM runs Go source inside your application. It type-checks scripts against the packages you expose, compiles them to bytecode, and executes them with reusable VM storage. Use it for reward rules, administrative scripts, or other logic that needs to change independently of the host binary.
-
-### Write a rule against the KVO model
-
-This is [bonus.go](examples/loyalty/testdata/bonus.go), an EVM **`.go` file**:
-
-```go
-package rules
-
-import "m"
-
-func BonusPoints(customer *m.Customer) int64 {
-    if customer == nil {
-        return 0
-    }
-    balance := customer.points_earned - customer.points_redeemed
-    if balance <= 0 {
-        return 0
-    }
-    for _, tag := range customer.tags {
-        if tag == "vip" {
-            return balance / 10
-        }
-    }
-    return 0
-}
-```
-
-`m.Customer` is derived from the KVO model. Its selectors resolve to property codes at compile time; `customer.tags` can use borrowed list traversal. The rule works with the same supported representations as native record access. No Go `Customer` needs to be allocated just to call it.
-
-### Compile once, then pass records
-
-Register the model package, compile the source, and link it during setup. Here `bonusSource` is the file's contents, embedded by the [example host](examples/loyalty/main.go):
-
-```go
-models, err := evm.ModelPackage("m", Models)
-if err != nil {
-    return err
-}
-module, err := evmcompiler.Compile("bonus.go", bonusSource, models)
-if err != nil {
-    return err
-}
-program, err := evm.Link(module, models)
-if err != nil {
-    return err
-}
-vm := evm.New(program)
-```
-
-Inside a read transaction, pass the record's value directly and read the scalar result:
-
-```go
-r := CustomersTable.Get(tx, 101)
-args := []values.Value{r.Value()}
-var result [1]values.Value
-err := vm.RunWithBudget(ctx, "BonusPoints", args, result[:], evm.Budget{Steps: 10_000})
-if err != nil {
-    return err
-}
-bonus := result[0].AsInt() // 100
-```
-
-`values.Value` is the common runtime carrier. The entry signature supplies its type; a record fits in the carrier without an extra box. Keep the transaction open for this invocation. Reuse a VM and argument/result storage for repeated calls; a VM is neither concurrent nor reentrant. An immutable linked program can be shared by separate VMs.
-
-`ModelPackage` supplies **types**, not database access. Your application chooses whether scripts can look up customers, scan tables, write rows, or call services. Expose those operations through host packages. [`evmbind`](https://github.com/andreyvit/evm/blob/main/evmbind/README.md) builds packages from Go API declarations and generates direct wrappers. It also supports [explicitly registered record methods](https://github.com/andreyvit/evm/blob/main/evmbind/README.md#explicit-record-methods), letting a shared Go helper such as `PointBalance(kvo.Record)` appear as `customer.PointBalance()` in scripts.
-
-EVM supports sequential Go, including functions, closures, interfaces, collections, and a selected standard library. It does not expose arbitrary native imports, goroutines, channels, or `unsafe`. Execution has instruction, allocation, depth, and cancellation limits; host functions must honor cancellation themselves. Bytecode and native bindings are trusted implementation inputs, not a portable bytecode format or an isolation boundary for arbitrary native code. Host APIs also declare borrowing effects so the compiler can copy escaping records when needed. See the [compiler/runtime guide](https://github.com/andreyvit/evm/blob/main/README.md) and [Inside EVM](https://github.com/andreyvit/evm/blob/main/_docs/EVMBook.md).
-
-## GoX
-
-See the [complete GoX showcase](https://github.com/andreyvit/evm/blob/main/gox/README.md#one-example-to-show-a-friend) for XML-style components, typed slots, implicit inputs and contextual escaping. Templates can be compiled and replaced inside the running host without rebuilding its binary.
-
-GoX adds HTML to Go functions and compiles them through EVM. Templates use the same model types and host packages as scripts. Ordinary Go expressions and control flow do the work; markup determines where values render and how they are escaped.
-
-Here is [card.gox](examples/loyalty/testdata/card.gox):
-
-```gox
-package main
-
-import (
-	"fmt"
-	"m"
-
-	"github.com/andreyvit/evm/gox"
+var (
+    globals       = edb.AddKVMap(DBSchema, "globals")
+    lastImportKey = edb.AddSingletonKey[ImportState](globals, "last_import")
 )
 
-func CustomerCard(b *gox.Builder, customer *m.Customer) {
-    <section class="loyalty-card">
-        <h2>{customer.first_name}</h2>
-        <p>
-            fmt.Sprint(customer.points_earned - customer.points_redeemed)
-            " points available"
-        </p>
-        for _, tag := range customer.tags {
-            <span class="tag">{tag}</span>
-        }
-    </section>
-}
+var state ImportState
+found := edb.SGet(tx, lastImportKey, &state)
+state.Count++
+edb.SPut(tx, lastImportKey, &state)
 ```
 
-A renderer takes a `*gox.Builder` followed by its typed inputs. Expressions in element bodies produce output; literal text is quoted. Every file imports what it uses: `m` is the same `models` package used above, and `gox fmt` adds missing imports. `.go` and `.gox` files can share a package, call one another, and define reusable components and slots.
+Values are encoded as MessagePack. Table and map names share one namespace.
 
-Compile and link once:
+### Change notifications
+
+`tx.OnChange` calls a handler after each insert, update and delete in that transaction, with the old and new row as records or structs. Use it to keep caches and derived data current. See [change notifications](_docs/RECORD-API.md#change-notifications).
+
+## Storage formats and migrations
+
+### Storage formats
+
+| Format | Use |
+| --- | --- |
+| MessagePack | Default for tables. |
+| Fast2 | Selected with `SetRecordStorage`. Fields are indexed for direct reads. |
+| Compact2 | Selected with `SetRecordStorage`. Smaller rows. |
+| Fast1 | Only for tables declared with `edb.DefineKVTable`, a separate older API. |
+
+The format of a row does not limit how you read it. Struct reads, record reads and index callbacks work on MessagePack, Fast2 and Compact2 rows, and one table can hold rows in more than one format. The [KVO documentation](https://github.com/andreyvit/evm/blob/main/kvo/README.md) describes the encodings.
+
+`SetRecordStorage` applies to **new keys**. A row that is already stored keeps its format when it is updated. To move a table to Fast2:
+
+1. Deploy `edb.RecordStorage{Format: edb.Fast2, MessagePackInserts: true}`. Every running binary can now read Fast2, and none writes it yet.
+2. Remove `MessagePackInserts`. New keys are stored as Fast2.
+3. Convert the existing rows in write transactions:
 
 ```go
-template, err := gox.Compile("card.gox", cardSource, models)
-if err != nil {
-    return err
-}
-card, err := template.Link(models)
-if err != nil {
-    return err
-}
+db.Write(edb.TxMetadata{Kind: "maintenance:upgrade_customers"}, func(tx *edb.Tx) {
+    for _, id := range ids {
+        tx.UpgradeRecord(Customers, id)
+    }
+})
 ```
 
-Render inside the transaction that supplies the customer, omitting the builder argument:
+`UpgradeRecord` returns `false` if the row is missing or already converted. It keeps the row's modification count and sends no change notification. It panics if the row does not survive the conversion unchanged, if the index entries would differ, or if the row is not at the table's schema version; `TryUpgradeRecord` returns the error. Convert in batches; do not hold one long write transaction.
+
+### Schema versions
+
+Every row stores the schema version it was written with. A table starts at version 1. To change the meaning of stored data, raise the version and add a migrator:
 
 ```go
-r := CustomersTable.Get(tx, 101)
-html, err := card.Render(ctx, []values.Value{r.Value()}, gox.RenderOptions{Strict: true})
-if err != nil {
-    return err
-}
-// Write html to an HTTP response, email body, or another output.
-```
-
-The result contains `<h2>Alice &amp; Bob</h2>` and `1000 points available`. GoX performs contextual escaping for HTML, attributes, URLs, JavaScript, and CSS using Go's `html/template` escaping rules. Template authors and host packages are trusted; data is escaped unless explicitly marked as trusted content. `Strict: true` turns nil-field rendering failures into errors. Renders support execution and output budgets, and a linked GoX program supports concurrent renders.
-
-Start with the [runnable GoX quickstart](https://github.com/andreyvit/evm/blob/main/gox/README.md#run-your-first-template), then explore [components and slots](https://github.com/andreyvit/evm/blob/main/gox/README.md#components-slots-and-helpers), [implicit arguments](https://github.com/andreyvit/evm/blob/main/gox/README.md#implicit-arguments), and [formatting and preprocessing](https://github.com/andreyvit/evm/blob/main/gox/README.md#source-tooling). The guide also covers escaping, CSS/text output, host integration, and diagnostics.
-
-## Storage and migrations
-
-Storage format is separate from access strategy. Full struct reads, borrowed KVO reads, and decode-once access can coexist on a table.
-
-| Format | Status | Where it lives |
-| --- | --- | --- |
-| **Fast2** | Current indexed KVO format, aimed at direct access | [`kvo/codec/row2`](https://github.com/andreyvit/evm/tree/main/kvo/codec/row2) |
-| **Compact2** | Current compact KVO format | [`kvo/codec/row2`](https://github.com/andreyvit/evm/tree/main/kvo/codec/row2) |
-| **MessagePack** | Supported legacy format; transition intended; default for ordinary struct tables | [`kvo/codec/msgpack`](https://github.com/andreyvit/evm/tree/main/kvo/codec/msgpack) |
-| **Fast1** | Supported legacy format; transition intended; used by the separate `KVTable` API | [`kvo/codec/fast1`](https://github.com/andreyvit/evm/tree/main/kvo/codec/fast1) |
-
-Fast2 and Compact2 share value semantics and can coexist within a row, so they share a codec package. `kvo.Record` provides common access over MessagePack, Fast2, Compact2, native structs, and decoded memory. Fast1 retains its separate legacy access API. Historical code under [`research/`](research) is not the current implementation.
-
-### Change the logical schema
-
-Rows store a schema version, starting at 1. Set the new version and migrate older rows when they are loaded. For example, a version that normalizes surrounding whitespace in customer names:
-
-```go
-// Inside the existing DefineTable callback:
+// Inside the DefineTable callback:
 b.SetSchemaVersion(2)
 b.AddMigrator(2, func(tx *edb.Tx, key uint64, customer *kvo.Editor) {
     customer.Set(Customer_FirstName, strings.TrimSpace(customer.Get(Customer_FirstName)))
 })
 ```
 
-Migrators run in registration order when the stored version is below their target. Targets cannot exceed the table schema version. Each callback edits decoded Go structs in place or batches changes to encoded records. Reads keep migrations in memory; saves and reindexing persist them. Read metadata retains the stored version for conflict checks. Keep old properties available while migrations need them; do not reuse stored property codes for incompatible types.
+- A migrator runs when a row with a version below its target is loaded. Migrators run in the order they were added.
+- A read migrates the row in memory only. A save or a reindex stores the migrated row with the new version.
+- A migrator must not change the primary key or keep the editor.
+- Keep old properties declared while a migrator reads them.
 
-### Change the stored format deliberately
+Adding a field needs no migration: an absent field reads as its zero value.
 
-Passing a model to `DefineTable` adds KVO access without changing MessagePack storage. `RecordStorage` selects Fast2 or Compact2 for **new keys**; existing MessagePack rows keep their encoding on ordinary updates.
+[Storage compatibility](_docs/STORAGE-COMPATIBILITY.md) lists what must stay stable when you move or rename Go types.
 
-For a staged rollout, first deploy readers with the model and `RecordStorage{Format: edb.Fast2, MessagePackInserts: true}`. After every reader supports the new format, disable `MessagePackInserts`. Convert existing keys explicitly in write transactions:
+## Go as a query language
 
-```go
-err := db.Tx(true, func(tx *edb.Tx) error {
-    tx.UpgradeRecord(CustomersTable, uint64(101)) // no-op if already converted
-    return nil
-})
-```
+A query, a report or a business rule over EDB tables is a Go function. [EVM](https://github.com/andreyvit/evm) compiles Go source at run time and runs it inside your process. With it, an application can accept such functions as scripts, for example from an admin console or a plugin, without a new build.
 
-Conversion checks that the legacy data round-trips and the indexes agree. It preserves the revision and emits no logical change; migrate an outdated logical schema first. Plan batches appropriate for your database rather than holding one large write transaction. See [KVO storage and migration](https://github.com/andreyvit/evm/blob/main/kvo/README.md) for format and API details.
+The application decides what a script can reach. EDB supplies three pieces:
+
+- **Rows.** A record from `Get` or from a scan is the value EVM passes to a script. A script reads `customer.points_earned` on the stored row, inside the transaction that produced it. `evm.ModelPackage` turns the models of your tables into the package that scripts import.
+- **Transactions and scans.** `edb.TransactionBindingSource` holds the Go declarations of `Tx`, `TxMetadata`, `ValueMeta`, `RawRange` and the table and index definitions; `edb.BindingSource` holds `ValueMeta` alone. Pass one to `evmbind.New` and select the types, methods and functions that scripts get.
+- **Struct rows.** `TableBuilder.SetNativeSchema` takes the application's `evmbind` schema. Struct rows of that table then use the same field access and type identity as the application's other bindings.
+
+The [loyalty example](examples/loyalty/main.go) compiles a bonus rule and an HTML template and runs both on a stored customer. The [evm documentation](https://github.com/andreyvit/evm/blob/main/README.md) covers the language subset, host bindings and execution limits.
+
+## Technical details
+
+### Buckets
+
+Each table has a bbolt bucket with nested buckets: `tablename/data` for rows and `tablename/i_<indexname>` for each index. A map has one bucket.
+
+`db.Bolt()` and `tx.BoltTx()` return the bbolt database and transaction. Both return `nil` for the in-memory database.
+
+### Key encoding
+
+A key is a tuple of components. Integers take 8 bytes, big-endian; strings are stored as their bytes. The encoded key is all components joined, then the length of every component except the last, then the number of components. The lengths and the count are variable-length integers written in reverse, so they are read from the end. A single-component key has one byte of overhead.
+
+An index entry's key is the index key with the encoded primary key added as the last component. Its value is empty.
+
+### Value encoding
+
+A stored row is a header, the row data and the row's index keys.
+
+The header is five unsigned varints: flags, schema version, modification count, data size, index size. The flags tell MessagePack rows from Fast2 and Compact2 rows.
+
+The index keys list every entry the row added to an index: the count, then for each entry the index ordinal, the key length and the key bytes. EDB uses the list to delete the old entries when the row changes, even if the index callback has changed since.
+
+### Table states
+
+Each table has a state document under the `_state` key of its bucket. It assigns every index an ordinal, a positive integer that is never reused, and records which indexes are filled.
 
 ## Performance
 
-The useful question is how much work a complete operation does: which rows it visits, which fields it reads, whether it decodes them, and what survives the transaction.
+Count the work of a whole operation: the rows it visits, the fields it reads, whether it decodes rows, and what it keeps after the transaction.
 
-For a selective read, start with borrowed records and typed properties. For repeated broad access, benchmark `Fastest()` with the intended native binding. Keep model construction, compilation, linking, and reusable VM setup outside the hot loop. Generated bindings remove reflective native field/call access; they do not remove the cost of decoding a row.
-
-Ordinary encoded scalar reads, positioned cursor records, and immediate borrowed-list traversal can have **zero per-row allocations after setup**. Opening transactions/cursors, first-use metadata, schema migrations, custom decoders, ownership copies, edits, and materialized collections can still allocate. Measure the whole operation with `-benchmem`; a zero-allocation field getter is not a zero-allocation database request.
-
-This repository and [evm](https://github.com/andreyvit/evm) include reproducible benchmarks and reports:
+- A record read of a scalar field allocates nothing per row once the transaction and the cursor are open. A struct read allocates the struct and its fields.
+- `Keys()` reads no row data. String and composite keys allocate one value per key.
+- Opening a transaction or a cursor, migrating a row, `Own()`, `Clone()`, edits and saves allocate.
+- Measure the complete request with `-benchmem`.
 
 | Measurement | Report |
 | --- | --- |
-| Typed properties, list views, and representation choices | [Typed KVO access](https://github.com/andreyvit/evm/blob/main/kvo/_docs/BENCH-TYPED-ACCESS.md) |
-| Typed table scans and joins, including transaction overhead | [Database record API measurements](_docs/RECORD-API.md) |
-| Direct encoded reads versus generated/reflected native fields and decoded memory | [Access strategies](https://github.com/andreyvit/evm/blob/main/kvo/_docs/BENCH-RECORD-ACCESS.md) |
-| Shared Go/EVM list cells | [List traversal](https://github.com/andreyvit/evm/blob/main/_docs/LIST-CELLS.md) |
-| VM workloads and other execution engines | [EVM benchmarks](https://github.com/andreyvit/evm/blob/main/bench/README.md) |
-| Realistic GoX rendering versus cached `html/template` | [GoX benchmarks](https://github.com/andreyvit/evm/blob/main/gox/_docs/BENCHMARKS.md) |
-
-For example:
-
-```sh
-# in a checkout of github.com/andreyvit/evm
-go test ./kvo -run '^$' -bench 'Benchmark(AccessStrategy|DecodedAccess|TypedList)$' -benchmem
-go test ./gox -run '^$' -bench BenchmarkApplication -benchmem
-```
+| Table scans, joins and key types | [Typed rows and records](_docs/RECORD-API.md#measurements) |
+| Chunked scans and key set operations | [Scans](_docs/SCANS.md#measurements) |
+| Reads, inserts, edits and reindexing per format | [Encoded record reads and writes](_docs/BENCH-RECORD-PATHS.md) |
+| Index callbacks | [Index callbacks](_docs/BENCH-INDEXERS.md) |
+| Table and index handles | [Typed handles](_docs/BENCH-TYPED-HANDLES.md) |
 
 ## Documentation
 
-- **[Runnable loyalty application](examples/loyalty/main.go)** — the complete flow from tables to scripts and templates.
-- **[KVO models and codecs](https://github.com/andreyvit/evm/blob/main/kvo/README.md)** — package boundaries, format status, and migration from older APIs.
-- **[Record access and bindings](https://github.com/andreyvit/evm/blob/main/kvo/_docs/ACCESS.md)** — typed properties, collections, inline fields, native bindings, ownership, and editing.
-- **[Storage compatibility](_docs/STORAGE-COMPATIBILITY.md)** — persisted formats, partial edits, indexes, and cross-version validation.
-- **[EVM](https://github.com/andreyvit/evm/blob/main/README.md)** and **[Inside EVM](https://github.com/andreyvit/evm/blob/main/_docs/EVMBook.md)** — language support, host APIs, execution limits, and implementation details.
-- **[Host binding generator](https://github.com/andreyvit/evm/blob/main/evmbind/README.md)** — generated fields/calls and explicit record methods.
-- **[GoX](https://github.com/andreyvit/evm/blob/main/gox/README.md)** — template language, components, escaping, and rendering.
-- **[Go package reference](https://pkg.go.dev/github.com/andreyvit/edb)** — exported database APIs; the checked-out branch is authoritative for these examples.
+- [Typed rows and records](_docs/RECORD-API.md): every table operation, edits, change notifications.
+- [Scans](_docs/SCANS.md): chunks, bookmarks, key cursors, updating rows found by an index.
+- [Storage compatibility](_docs/STORAGE-COMPATIBILITY.md): what is stored, and what to check before a release.
+- [Loyalty example](examples/loyalty): tables, indexes, scans, joins and edits, with tests.
+- [Package reference](https://pkg.go.dev/github.com/andreyvit/edb).
+- [KVO](https://github.com/andreyvit/evm/blob/main/kvo/README.md): models, properties and records.
 
-For lower-level integration, `db.Bolt()` and `tx.BoltTx()` expose the bbolt database and transaction. They return `nil` for the in-memory backend.
+[`research/`](research) holds past experiments and audits. It does not describe the current API.
 
 ## Development
 
 ```sh
-go test ./...             # full suite, including bbolt-backed database tests
-go test -short ./...      # database tests using the in-memory backend
+go test ./...             # bbolt
+go test -short ./...      # in-memory backend
 go test ./examples/loyalty
 ```
 
-Tests live beside their implementation. Run `gofmt` on Go changes; use both full and short test runs when changing storage or scan behavior. [`AGENTS.md`](AGENTS.md) describes repository conventions. Contributions, focused bug reports, and reproducible benchmarks are welcome.
+Run both suites after a change to storage or scans. Run `gofmt`. Tests live next to the code they cover. [`AGENTS.md`](AGENTS.md) describes the layout and conventions.
+
+Auto-testing via [modd](https://github.com/cortesi/modd) (`go install github.com/cortesi/modd/cmd/modd@latest`):
+
+```sh
+modd
+```
+
+Bug reports and benchmarks that reproduce are welcome.
 
 ## License
 

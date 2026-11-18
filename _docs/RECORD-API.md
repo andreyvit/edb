@@ -68,7 +68,7 @@ metadata is needed for ordinary business code. `customers.Key(edit)` returns
 the correctly typed primary key even when the model does not store it.
 
 ```go
-db.Write(func(tx *edb.Tx) {
+db.Write(edb.TxMetadata{}, func(tx *edb.Tx) {
     edit := customers.Edit(tx, customerID)
     if edit == nil { return }
     edit.Set(Customer_Email, "alice@example.com")
@@ -91,33 +91,36 @@ equivalents are `PutRecordChecked` and `TryPutRecordChecked`.
 
 MessagePack, Fast2 and Compact2 batch property/collection edits until save. An
 `edit.Record()` snapshot serializes pending edits at that point. Native editors
-write through to their private decoded row. See [collection editing](https://github.com/andreyvit/evm/blob/main/kvo/_docs/ACCESS.md#dictionaries-and-attached-editors).
+write through to their private decoded row. The [KVO access guide](https://github.com/andreyvit/evm/blob/main/kvo/_docs/ACCESS.md)
+describes the map and list editors.
 
 See the [runnable loyalty application](../examples/loyalty/model.go) and the
 [tested customer/daily-statistics join](../examples/loyalty/joins_test.go), which
 combines a string index, unsigned customer IDs, and a composite statistics key.
 
-## Migrating codec-specific adapters
+## Untyped operations, indexers and storage formats
 
-The public record path works with MessagePack, Fast2, and Compact2:
+Record operations work the same on MessagePack, Fast2 and Compact2 rows. Code
+that has only a `*TableDef` or an `any` key uses the `Tx` forms:
 
-| Removed API | Replacement |
+| Typed table method | `Tx` method |
 | --- | --- |
-| `GetKVO` / `TryGetKVO` | Typed `Get` / `TryGet`, or `Tx.GetRecord` / `Tx.TryGetRecord` |
-| Cursor `KVO` / `TryKVO` | Cursor `Record` / `TryRecord`, or typed scan iteration |
-| `EditKVO` / `TryEditKVO` | Typed `Edit` and `Save`, or universal callback `Tx.EditRecord` / `Tx.TryEditRecord` |
-| `PutKVO` / `TryPutKVO` | Typed `Put`, or revision-checked `Tx.PutRecordChecked` / `Tx.TryPutRecordChecked` |
-| `KVOModel` | `Model` |
-| `UpgradeKVO` / `TryUpgradeKVO` | `UpgradeRecord` / `TryUpgradeRecord` |
-| `TableBuilder.Indexer` / `TableBuilder.KVIndexer` / `RecordStorage.Index` | `TableBuilder.SetIndexer(func(Key, kvo.Record, *IndexBuilder))` |
+| `Get` / `TryGet` | `Tx.GetRecord` / `Tx.TryGetRecord` |
+| Scan iteration | Cursor `Record` / `TryRecord` |
+| `Edit` and `Save` | `Tx.OpenRecordEdit` and `Tx.SaveRecord`, or callback `Tx.EditRecord` / `Tx.TryEditRecord` |
+| `PutChecked` / `TryPutChecked` | `Tx.PutRecordChecked` / `Tx.TryPutRecordChecked` |
+| `Model` | `TableDef.Model` |
 
-Choose one indexer: native `Indexer` or universal `SetIndexer`. The latter
-receives the database primary key separately and can read MessagePack directly;
-there is no packed-view callback or temporary encoding solely for indexing.
-`UpgradeRecord` explicitly converts an existing MessagePack row to the table's
-configured Fast2/Compact2 storage; ordinary reads do not convert storage.
+A table has per-index callbacks from `AddIndex`, one table-wide
+`TableBuilder.SetIndexer(func(Key, kvo.Record, *IndexBuilder))`, or both. Each
+receives the primary key separately and reads the stored row directly; indexing
+never encodes a row a second time.
 
-Fast1's legacy `KVTable`, `KVIndexer`, and analytics APIs are unchanged.
+`UpgradeRecord` / `TryUpgradeRecord` convert a MessagePack row to the table's
+Fast2 or Compact2 storage. Reads and ordinary writes never convert a row.
+
+Tables declared with `DefineKVTable` store Fast1 values and have their own API:
+`KVGet`, `KVPut`, `KVTableScan`, `KVIndexScan`.
 
 ## Measurements
 
@@ -188,7 +191,7 @@ tx.OnChange(map[*edb.TableDef]edb.ChangeFlags{
 | Update | Previous | Saved |
 | Delete | Deleted | Missing |
 
-Only requested payloads are populated. Record flags require a KVO model.
+Only requested payloads are populated.
 MessagePack, Fast2 and Compact2 use the ordinary encoded read path; migrations
 or unsupported native codecs may require decoding. Records borrow transaction
 data; call `Own()` before retaining them beyond the transaction. `RawKey()` is
@@ -196,7 +199,7 @@ owned. Request `IncludeKey` explicitly for the decoded `Key()`.
 
 `ChangeFlagIncludeOldGoStruct` / `ChangeFlagIncludeNewGoStruct` request independent
 `*T` snapshots through `OldGoStruct()` / `NewGoStruct()`. These contain the primary
-key and all persisted fields, including fields outside a KVO projection. They
+key and all persisted fields, including fields the table's model does not list. They
 never alias the struct passed to `Put`. Mutating a snapshot does not save it.
 Both record and Go struct payloads may be requested together.
 
