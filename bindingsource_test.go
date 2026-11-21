@@ -1,7 +1,6 @@
 package edb_test
 
 import (
-	"context"
 	"reflect"
 	"testing"
 	"testing/fstest"
@@ -36,7 +35,7 @@ func TestValueMetaSourceBinding(t *testing.T) {
 		t.Fatal(err)
 	}
 	var result [1]values.Value
-	if err := evm.New(program).Run(context.Background(), "Run", nil, result[:]); err != nil {
+	if err := runBoundTest(t, program, result[:]); err != nil {
 		t.Fatal(err)
 	}
 	if result[0].R != 1 {
@@ -69,7 +68,7 @@ func TestTransactionSourceRangeFunctions(t *testing.T) {
 		t.Fatal(err)
 	}
 	var out [1]values.Value
-	if err := evm.New(program).Run(context.Background(), "Run", nil, out[:]); err != nil || out[0].R != 1 {
+	if err := runBoundTest(t, program, out[:]); err != nil || out[0].R != 1 {
 		t.Fatal(out, err)
 	}
 }
@@ -104,7 +103,18 @@ func TestTransactionSourceImportedRange(t *testing.T) {
 		t.Fatal(err)
 	}
 	var out [1]values.Value
-	if err := evm.New(program).Run(context.Background(), "Run", nil, out[:]); err != nil || out[0].R != 1 {
+	if err := runBoundTest(t, program, out[:]); err != nil || out[0].R != 1 {
 		t.Fatal(out, err)
 	}
+}
+
+func runBoundTest(t *testing.T, p *evm.Program, out []values.Value) error {
+	t.Helper()
+	fn, err := p.LookupFunction("Run", &evm.Signature{Results: []*values.Type{values.BoolType}})
+	if err != nil {
+		return err
+	}
+	vm := p.AcquireVM(t.Context())
+	defer vm.Release()
+	return vm.Run(fn, out)
 }

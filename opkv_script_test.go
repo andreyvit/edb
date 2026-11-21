@@ -2,7 +2,6 @@ package edb
 
 import (
 	"bytes"
-	"context"
 	"fmt"
 	"reflect"
 	"testing"
@@ -36,7 +35,9 @@ func Escape(tx *db.Tx,t *db.KVTable) []byte { return tx.KVGetRaw(t,[]byte("k"))[
 	if err != nil {
 		t.Fatal(err)
 	}
-	return s, evm.New(p)
+	vm := p.AcquireVM(t.Context())
+	t.Cleanup(vm.Release)
+	return s, vm
 }
 
 func scriptKVArgs(t testing.TB, s *evmbind.Schema, tx *Tx) []values.Value {
@@ -65,9 +66,13 @@ func TestKVGetRawScript(t *testing.T) {
 			name string
 			want uint64
 		}{{"Read", 19}, {"Write", 20}, {"Escape", 0}} {
-			var out [1]values.Value
+			fn, err := vm.Program().LookupFunction(tc.name, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			slots := [3]values.Value{args[0], args[1]}
 			before := vm.AllocatedBytes()
-			if err := vm.Run(context.Background(), tc.name, args, out[:]); err != nil {
+			if err := vm.Run(fn, slots[:]); err != nil {
 				t.Fatal(err)
 			}
 			used := vm.AllocatedBytes() - before
@@ -75,15 +80,15 @@ func TestKVGetRawScript(t *testing.T) {
 				t.Fatalf("%s charged %d bytes for a %d-byte value", tc.name, used, len(want))
 			}
 			if tc.name == "Escape" {
-				escaped = out[0]
+				escaped = slots[2]
 				if escaped.SliceReadData() == nil || escaped.SliceLen() != 4095 {
 					t.Fatal("wrong returned slice")
 				}
 				if escaped.SliceReadData() == unsafe.Pointer(&tx.KVGetRawView(kubets, key)[1]) {
 					t.Fatal("escaped mapped backing")
 				}
-			} else if out[0].R != tc.want {
-				t.Fatalf("%s = %d", tc.name, out[0].R)
+			} else if slots[2].R != tc.want {
+				t.Fatalf("%s = %d", tc.name, slots[2].R)
 			}
 		}
 		if !bytes.Equal(tx.KVGetRawView(kubets, key), want) {
@@ -99,8 +104,7 @@ func TestKVGetRawScript(t *testing.T) {
 
 func BenchmarkKVGetRawScript(b *testing.B) {
 	s, vm := scriptKV(b)
-	vm.Limits.AllocationBytes = ^uint64(0)
-	vm.Limits.Allocations = ^uint64(0)
+	vm.SetBudget(evm.Limits{})
 	for _, size := range []int{64, 4096, 65536} {
 		db := setup(b, basicSchema)
 		db.Write(TxMetadata{}, func(tx *Tx) { tx.KVPutRaw(kubets, []byte("k"), bytes.Repeat([]byte{19}, size)) })
@@ -108,11 +112,14 @@ func BenchmarkKVGetRawScript(b *testing.B) {
 			args := scriptKVArgs(b, s, tx)
 			for _, name := range []string{"Read", "Write", "Escape"} {
 				b.Run(fmt.Sprintf("%s/%d", name, size), func(b *testing.B) {
-					var out [1]values.Value
-					ctx := context.Background()
+					fn, err := vm.Program().LookupFunction(name, nil)
+					if err != nil {
+						b.Fatal(err)
+					}
+					slots := [3]values.Value{args[0], args[1]}
 					b.ReportAllocs()
 					for b.Loop() {
-						if err := vm.Run(ctx, name, args, out[:]); err != nil {
+						if err := vm.Run(fn, slots[:]); err != nil {
 							b.Fatal(err)
 						}
 					}

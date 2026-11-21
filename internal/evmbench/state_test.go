@@ -85,7 +85,7 @@ func BenchmarkAccountState(b *testing.B) {
 				if err != nil {
 					b.Fatal(err)
 				}
-				vm := evm.New(prog)
+				fn := recordEntry(b, prog, entry)
 				var row statrow.State
 				b.ReportAllocs()
 				b.ResetTimer()
@@ -93,7 +93,7 @@ func BenchmarkAccountState(b *testing.B) {
 					rev := uint64(1 + i%2)
 					var sum uint64
 					if mode == "EVM" || mode == "MessagePackEVM" {
-						sum, err = h.run(vm, entry, rev)
+						sum, err = h.run(fn, rev)
 						if err != nil {
 							b.Fatal(err)
 						}

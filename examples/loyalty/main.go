@@ -52,7 +52,8 @@ func run(ctx context.Context, out io.Writer) {
 
 	// Compile the script and the template once. A linked program serves many runs.
 	models := must(evm.ModelPackage("m", Models))
-	vm := evm.New(must(evm.Link(must(evmcompiler.Compile("bonus.go", bonusSource, models)), models)))
+	program := must(evm.Link(must(evmcompiler.Compile("bonus.go", bonusSource, models)), models))
+	bonus := must(program.LookupFunction("BonusPoints", &evm.Signature{Params: []*values.Type{models.Record(CustomerModel, false).Pointer}, Results: []*values.Type{values.Int64}}))
 	card := must(must(gox.Compile("card.gox", cardSource, models)).Link(models))
 
 	ensure(db.Tx(edb.TxMetadata{}, false, func(tx *edb.Tx) error {
@@ -65,11 +66,13 @@ func run(ctx context.Context, out io.Writer) {
 		fmt.Fprintf(out, "VIP balance (KVO): %d\n", balanceFromRecords(tx, "vip"))
 
 		// The script and the template read this record while its transaction is open.
-		args := []values.Value{Customers.Get(tx, id).Value()}
-		var result [1]values.Value
-		ensure(vm.RunWithBudget(ctx, "BonusPoints", args, result[:], evm.Budget{Steps: 10_000}))
-		fmt.Fprintf(out, "VIP bonus (EVM): %d\n", result[0].AsInt())
-		fmt.Fprintln(out, must(card.Render(ctx, args, gox.RenderOptions{Strict: true})))
+		slots := [2]values.Value{Customers.Get(tx, id).Value()}
+		vm := program.AcquireVM(ctx)
+		defer vm.Release()
+		vm.SetBudget(evm.Limits{Steps: 10_000})
+		ensure(vm.Run(bonus, slots[:]))
+		fmt.Fprintf(out, "VIP bonus (EVM): %d\n", slots[1].AsInt())
+		fmt.Fprintln(out, must(card.Render(ctx, slots[:1], gox.RenderOptions{Strict: true})))
 		return nil
 	}))
 
