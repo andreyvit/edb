@@ -1,6 +1,7 @@
 package edb
 
 import (
+	"bytes"
 	"log/slog"
 
 	"github.com/andreyvit/evm/kvo/codec/fast1"
@@ -14,12 +15,11 @@ func (tx *Tx) KVGet(tbl *KVTable, key []byte) fast1.ImmutableMap {
 	return tbl.decodeValue(raw)
 }
 
+// KVGetRaw returns caller-owned bytes that remain valid after the transaction closes.
+//
+//evm:borrow-bytes edb.tx KVGetRawView
 func (tx *Tx) KVGetRaw(tbl *KVTable, key []byte) []byte {
-	if tx == nil {
-		panic("nil tx")
-	}
-	dataBuck := nonNil(tx.stx.Bucket(tbl.name, ""))
-	return dataBuck.Get(key)
+	return bytes.Clone(tx.KVGetRawView(tbl, key))
 }
 
 func (tx *Tx) KVPut(tbl *KVTable, key []byte, value fast1.Packable) {
