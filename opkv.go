@@ -143,15 +143,28 @@ type KVCursor struct {
 	impl kvCursorImpl
 }
 
-func (c *KVCursor) Next() bool          { return c.impl.Next() }
+func (c *KVCursor) Next() bool { return c.impl.Next() }
+
+// RawIndexKey returns the read-only index key, or nil for a table scan.
+//
+//evm:borrow-bytes edb.tx
 func (c *KVCursor) RawIndexKey() []byte { return c.impl.RawIndexKey() }
-func (c *KVCursor) RawKey() []byte      { return c.impl.RawTableKey() }
-func (c *KVCursor) RawValue() []byte    { return c.impl.RawTableValue() }
+
+// RawKey returns the read-only primary key.
+//
+//evm:borrow-bytes edb.tx
+func (c *KVCursor) RawKey() []byte { return c.impl.RawTableKey() }
+
+// RawValue returns the read-only stored value.
+//
+//evm:borrow-bytes edb.tx
+func (c *KVCursor) RawValue() []byte { return c.impl.RawTableValue() }
 
 func (c *KVCursor) Object() fast1.ImmutableMap {
 	return c.tbl.decodeValue(c.impl.RawTableValue())
 }
 
+//evm:borrow-yield-bytes edb.tx
 func (c *KVCursor) Objects() func(yield func(k []byte, o fast1.ImmutableMap) bool) {
 	return func(yield func(k []byte, o fast1.ImmutableMap) bool) {
 		for c.Next() {
@@ -162,6 +175,7 @@ func (c *KVCursor) Objects() func(yield func(k []byte, o fast1.ImmutableMap) boo
 	}
 }
 
+//evm:borrow-yield-bytes edb.tx
 func (c *KVCursor) RawValues() func(yield func(k, v []byte) bool) {
 	return func(yield func(k, v []byte) bool) {
 		for c.Next() {
@@ -172,6 +186,7 @@ func (c *KVCursor) RawValues() func(yield func(k, v []byte) bool) {
 	}
 }
 
+//evm:borrow-yield-bytes edb.tx
 func (c *KVCursor) Keys() func(yield func(k []byte) bool) {
 	return func(yield func(k []byte) bool) {
 		for c.Next() {
@@ -182,6 +197,7 @@ func (c *KVCursor) Keys() func(yield func(k []byte) bool) {
 	}
 }
 
+//evm:borrow-yield-bytes edb.tx
 func (c *KVCursor) IndexKeys() func(yield func(k []byte) bool) {
 	return func(yield func(k []byte) bool) {
 		for c.Next() {
