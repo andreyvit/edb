@@ -24,6 +24,7 @@ func scriptKV(t testing.TB) (*evmbind.Schema, *evm.VM) {
 	}
 	pkg := s.Bind(nil)
 	mod, err := evmcompiler.Compile("kv.go", `import "db"
+func AssignEmpty(tx *db.Tx) { *tx = db.Tx{} }
 func Read(tx *db.Tx,t *db.KVTable) byte { b:=tx.KVGetRaw(t,[]byte("k")); return b[len(b)-1] }
 func Write(tx *db.Tx,t *db.KVTable) byte { b:=tx.KVGetRaw(t,[]byte("k")); a:=b[1:]; a[0]++; return b[1] }
 func Escape(tx *db.Tx,t *db.KVTable) []byte { return tx.KVGetRaw(t,[]byte("k"))[1:] }
@@ -100,6 +101,27 @@ func TestKVGetRawScript(t *testing.T) {
 	if *(*byte)(escaped.SliceReadData()) != 19 {
 		t.Fatal("escaped byte changed")
 	}
+}
+
+func TestAssignEmptyScriptTransaction(t *testing.T) {
+	db := setup(t, basicSchema)
+	s, vm := scriptKV(t)
+	fn, err := vm.Program().LookupFunction("AssignEmpty", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	key := []byte("k")
+	db.Write(TxMetadata{}, func(tx *Tx) {
+		if err := vm.Run(fn, scriptKVArgs(t, s, tx)[:1]); err != nil {
+			t.Fatal(err)
+		}
+		tx.KVPutRaw(kubets, key, []byte("first"))
+	})
+	db.Write(TxMetadata{}, func(tx *Tx) {
+		if got := string(tx.KVGetRaw(kubets, key)); got != "first" {
+			t.Fatalf("second writer read %q", got)
+		}
+	})
 }
 
 func BenchmarkKVGetRawScript(b *testing.B) {
