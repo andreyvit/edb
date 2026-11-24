@@ -142,26 +142,21 @@ func TestTx_BoltTx(t *testing.T) {
 	})
 }
 
-func TestKVGetRawOwnsBytes(t *testing.T) {
+func TestKVGetRawBorrowsBytes(t *testing.T) {
 	db := setup(t, basicSchema)
-	key := []byte("owned")
+	key := []byte("borrowed")
 	want := bytes.Repeat([]byte{19}, 4096)
 	db.Write(TxMetadata{}, func(tx *Tx) { tx.KVPutRaw(kubets, key, want) })
-	var reads [][]byte
 	check := func(tx *Tx) {
-		b := tx.KVGetRaw(kubets, key)
-		if !bytes.Equal(b, want) {
-			t.Fatal("stored value changed")
+		got := tx.KVGetRaw(kubets, key)
+		if !bytes.Equal(got, want) {
+			t.Fatal("wrong stored value")
 		}
-		b[0]++
-		reads = append(reads, b)
+		view := tx.KVGetRawView(kubets, key)
+		if &got[0] != &view[0] || cap(got) != len(got) {
+			t.Fatal("expected a bounded view of the stored value")
+		}
 	}
 	db.Read(TxMetadata{}, check)
 	db.Write(TxMetadata{}, check)
-	db.Close()
-	for _, b := range reads {
-		if b[0] != 20 {
-			t.Fatal("lost owned value")
-		}
-	}
 }

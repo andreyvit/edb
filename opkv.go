@@ -1,12 +1,12 @@
 package edb
 
 import (
-	"bytes"
 	"log/slog"
 
 	"github.com/andreyvit/evm/kvo/codec/fast1"
 )
 
+// KVGet returns a read-only snapshot valid until the next write or transaction end.
 func (tx *Tx) KVGet(tbl *KVTable, key []byte) fast1.ImmutableMap {
 	raw := tx.KVGetRaw(tbl, key)
 	if raw == nil {
@@ -15,11 +15,12 @@ func (tx *Tx) KVGet(tbl *KVTable, key []byte) fast1.ImmutableMap {
 	return tbl.decodeValue(raw)
 }
 
-// KVGetRaw returns caller-owned bytes that remain valid after the transaction closes.
+// KVGetRaw returns read-only storage valid until the next write or transaction end.
+// Clone the bytes before modifying them or keeping them longer.
 //
 //evm:borrow-bytes edb.tx KVGetRawView
 func (tx *Tx) KVGetRaw(tbl *KVTable, key []byte) []byte {
-	return bytes.Clone(tx.KVGetRawView(tbl, key))
+	return tx.KVGetRawView(tbl, key)
 }
 
 func (tx *Tx) KVPut(tbl *KVTable, key []byte, value fast1.Packable) {
