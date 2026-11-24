@@ -80,6 +80,7 @@ func (s *memStorage) Close() error {
 }
 
 type memTx struct {
+	onCommit          []func()
 	lastHandle        *memBucketHandle
 	lastName, lastSub string
 	base              *memStorage
@@ -96,6 +97,7 @@ func (tx *memTx) closeLocked() {
 		return
 	}
 	tx.closed = true
+	tx.onCommit = nil
 	if tx.writable {
 		tx.base.writer = false
 		tx.base.cond.Broadcast()
@@ -170,6 +172,13 @@ func (tx *memTx) DeleteBucket(name, sub string) error {
 	return nil
 }
 
+func (tx *memTx) OnCommit(f func()) {
+	if tx.closed {
+		panic("OnCommit on closed transaction")
+	}
+	tx.onCommit = append(tx.onCommit, f)
+}
+
 func (tx *memTx) Commit() error {
 	if tx.closed {
 		return nil
@@ -178,13 +187,18 @@ func (tx *memTx) Commit() error {
 		return fmt.Errorf("tx not writable")
 	}
 	tx.base.mu.Lock()
-	defer tx.base.mu.Unlock()
 	if tx.base.closed {
 		tx.closeLocked()
+		tx.base.mu.Unlock()
 		return fmt.Errorf("storage closed")
 	}
 	tx.base.buckets = tx.buckets
+	callbacks := tx.onCommit
 	tx.closeLocked()
+	tx.base.mu.Unlock()
+	for _, f := range callbacks {
+		f()
+	}
 	return nil
 }
 

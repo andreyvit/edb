@@ -34,7 +34,6 @@ type Tx struct {
 
 	written          bool
 	commitDespiteErr bool
-	onCommit         []func()
 	reindexing       bool
 
 	recordLookups map[*TableDef]storageCursor
@@ -532,11 +531,7 @@ func (tx *Tx) OnCommit(f func()) {
 	if tx.closed || !tx.IsWritable() {
 		panic("OnCommit requires an open write transaction")
 	}
-	if tx.btx != nil {
-		tx.btx.OnCommit(f)
-	} else {
-		tx.onCommit = append(tx.onCommit, f)
-	}
+	tx.stx.OnCommit(f)
 }
 
 func (tx *Tx) Commit() error {
@@ -544,13 +539,7 @@ func (tx *Tx) Commit() error {
 		return err
 	}
 	err := tx.stx.Commit()
-	if err == nil {
-		callbacks := tx.onCommit
-		tx.onCommit = nil
-		for _, f := range callbacks {
-			f()
-		}
-	}
+
 	tx.observation.finish()
 	return err
 }

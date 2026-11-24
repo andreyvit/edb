@@ -85,6 +85,13 @@ func (tx *boltStorageTx) DeleteBucket(name, sub string) error {
 	return err
 }
 
+func (tx *boltStorageTx) OnCommit(f func()) {
+	if tx.btx.DB() == nil {
+		panic("OnCommit on closed transaction")
+	}
+	tx.btx.OnCommit(f)
+}
+
 func (tx *boltStorageTx) Commit() error { return tx.btx.Commit() }
 
 func (tx *boltStorageTx) Rollback() error {

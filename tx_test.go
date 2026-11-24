@@ -187,3 +187,15 @@ func TestTx_OnCommit(t *testing.T) {
 		}
 	}
 }
+
+func TestTx_OnCommitCannotRunAfterRollback(t *testing.T) {
+	db := setup(t, basicSchema)
+	tx := db.BeginUpdate(TxMetadata{})
+	runs := 0
+	tx.OnCommit(func() { runs++ })
+	tx.Close()
+	_ = tx.Commit()
+	if runs != 0 {
+		t.Fatalf("rollback fired %d commit callbacks", runs)
+	}
+}
