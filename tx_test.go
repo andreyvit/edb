@@ -161,41 +161,40 @@ func TestKVGetRawBorrowsBytes(t *testing.T) {
 	db.Write(TxMetadata{}, check)
 }
 
-func TestTx_OnCommit(t *testing.T) {
+func TestWriteTxCommitOutcome(t *testing.T) {
 	db := setup(t, basicSchema)
-	calls := 0
+	rejected := errors.New("rejected")
 	for _, tc := range []struct {
-		rollback, commitDespite bool
-		want                    int
+		name                            string
+		write, fail, despite, committed bool
 	}{
-		{true, false, 0}, {false, false, 1}, {true, true, 2},
+		{"commit", true, false, false, true},
+		{"rollback", true, true, false, false},
+		{"commit_despite_error", true, true, true, true},
+		{"rejected_before_write", false, true, false, true},
 	} {
-		boom := errors.New("abort")
-		err := db.Tx(TxMetadata{}, true, func(tx *Tx) error {
-			tx.OnCommit(func() { calls++ })
-			tx.KVPutRaw(kubets, x("01"), []byte{1})
-			if tc.commitDespite {
-				tx.CommitDespiteError()
+		t.Run(tc.name, func(t *testing.T) {
+			key := []byte(tc.name)
+			committed, err := db.WriteTx(TxMetadata{}, func(tx *Tx) error {
+				if tc.write {
+					tx.KVPutRaw(kubets, key, []byte{1})
+				}
+				if tc.despite {
+					tx.CommitDespiteError()
+				}
+				if tc.fail {
+					return rejected
+				}
+				return nil
+			})
+			if errors.Is(err, rejected) != tc.fail || committed != tc.committed {
+				t.Fatalf("committed=%v, err=%v", committed, err)
 			}
-			if tc.rollback {
-				return boom
-			}
-			return nil
+			db.Read(TxMetadata{}, func(tx *Tx) {
+				if present := tx.KVGetRaw(kubets, key) != nil; present != (tc.write && tc.committed) {
+					t.Fatalf("stored=%v, committed=%v", present, committed)
+				}
+			})
 		})
-		if (err != nil) != tc.rollback || calls != tc.want {
-			t.Fatalf("after %+v: calls=%d, err=%v", tc, calls, err)
-		}
-	}
-}
-
-func TestTx_OnCommitCannotRunAfterRollback(t *testing.T) {
-	db := setup(t, basicSchema)
-	tx := db.BeginUpdate(TxMetadata{})
-	runs := 0
-	tx.OnCommit(func() { runs++ })
-	tx.Close()
-	_ = tx.Commit()
-	if runs != 0 {
-		t.Fatalf("rollback fired %d commit callbacks", runs)
 	}
 }

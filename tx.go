@@ -192,6 +192,20 @@ func (tx *Tx) OnChange(opts map[*TableDef]ChangeFlags, f func(tx *Tx, chg *Chang
 // A read-only transaction would be a natural extension of Check-Mutate-Read
 // with Check and Mutate phases skipped.
 func (db *DB) Tx(metadata TxMetadata, writable bool, f func(tx *Tx) error) error {
+	_, err := db.transact(metadata, writable, f)
+	return err
+}
+
+// WriteTx runs a managed write transaction and reports whether its final
+// attempt committed. The callback may be replayed. It must not commit or
+// close tx itself. The callback error and the storage outcome are separate:
+// a check that returns an error before writing can commit an empty attempt,
+// and CommitDespiteError can commit writes while returning the callback error.
+func (db *DB) WriteTx(metadata TxMetadata, f func(tx *Tx) error) (committed bool, err error) {
+	return db.transact(metadata, true, f)
+}
+
+func (db *DB) transact(metadata TxMetadata, writable bool, f func(tx *Tx) error) (bool, error) {
 	observation := db.startObservation(metadata, writable)
 	defer observation.finish()
 	if db.IsClosed() {
@@ -210,7 +224,7 @@ func (db *DB) Tx(metadata TxMetadata, writable bool, f func(tx *Tx) error) error
 		if db.bdb == nil {
 			stx, err := db.storage.BeginTx(true)
 			if err != nil {
-				return err
+				return false, err
 			}
 			tx := db.newTx(metadata, stx, false, nil, nil)
 			defer tx.Close()
@@ -218,18 +232,18 @@ func (db *DB) Tx(metadata TxMetadata, writable bool, f func(tx *Tx) error) error
 			funcErr := safelyCall(f, tx)
 			if mutationErr := tx.replicationError(); mutationErr != nil {
 				if funcErr != nil {
-					return funcErr
+					return false, funcErr
 				}
-				return mutationErr
+				return false, mutationErr
 			}
 			if funcErr != nil && tx.written && !tx.commitDespiteErr {
-				return funcErr
+				return false, funcErr
 			}
 			commitErr := tx.Commit()
 			if commitErr != nil {
-				return commitErr
+				return false, commitErr
 			}
-			return funcErr
+			return !tx.closed, funcErr
 		}
 
 		var funcErr error
@@ -295,22 +309,22 @@ func (db *DB) Tx(metadata TxMetadata, writable bool, f func(tx *Tx) error) error
 			db.batchObserve(event)
 		}
 
-		if err == nil && funcErr != nil {
-			err = funcErr
+		if err != nil {
+			return false, err
 		}
-		return err
+		return true, funcErr
 	} else {
 		if db.bdb == nil {
 			stx, err := db.storage.BeginTx(false)
 			if err != nil {
-				return err
+				return false, err
 			}
 			tx := db.newTx(metadata, stx, false, nil, nil)
 			defer tx.Close()
-			return f(tx)
+			return false, f(tx)
 		}
 
-		return db.bdb.View(func(btx *bbolt.Tx) error {
+		return false, db.bdb.View(func(btx *bbolt.Tx) error {
 			tx := db.newTx(metadata, &boltStorageTx{btx: btx}, true, nil, nil)
 			if db.reuseTxBuffers {
 				managedTxs = append(managedTxs, tx)
@@ -524,22 +538,11 @@ func (tx *Tx) release() {
 	}
 }
 
-// OnCommit runs f once this write attempt commits. Rollback discards f,
-// including when a Bolt batch replays the transaction callback. Do not use
-// tx from f. The storage transaction has already finished.
-func (tx *Tx) OnCommit(f func()) {
-	if tx.closed || !tx.IsWritable() {
-		panic("OnCommit requires an open write transaction")
-	}
-	tx.stx.OnCommit(f)
-}
-
 func (tx *Tx) Commit() error {
 	if err := tx.replicationError(); err != nil {
 		return err
 	}
 	err := tx.stx.Commit()
-
 	tx.observation.finish()
 	return err
 }

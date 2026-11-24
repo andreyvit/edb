@@ -12,10 +12,11 @@ import (
 )
 
 type reuseBatchCall struct {
-	role int32
-	txs  []*Tx
-	rows []*User
-	err  error
+	committed bool
+	role      int32
+	txs       []*Tx
+	rows      []*User
+	err       error
 }
 
 func TestReuseBatchLifecycle(t *testing.T) {
@@ -46,7 +47,7 @@ func TestReuseBatchLifecycle(t *testing.T) {
 				go func() {
 					defer workers.Done()
 					<-start
-					call.err = db.Tx(TxMetadata{}, true, func(tx *Tx) error {
+					call.committed, call.err = db.WriteTx(TxMetadata{}, func(tx *Tx) error {
 						if call.role == 0 {
 							call.role = order.Add(1)
 						}
@@ -128,6 +129,9 @@ func TestReuseBatchLifecycle(t *testing.T) {
 
 			var accepted, absent []*User
 			for _, call := range calls {
+				if want := call.role == 1 || mode.commit; call.committed != want {
+					t.Fatalf("caller %d: committed=%v, want %v", call.role, call.committed, want)
+				}
 				for _, tx := range call.txs {
 					reuseBatchReleased(t, tx)
 				}

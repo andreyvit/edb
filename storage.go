@@ -29,9 +29,6 @@ type storageTx interface {
 	// DeleteBucket deletes a nested bucket (sub must be non-empty).
 	DeleteBucket(name, sub string) error
 
-	// OnCommit registers a callback on this physical write attempt.
-	OnCommit(func())
-
 	// Commit commits the transaction.
 	Commit() error
 
