@@ -160,3 +160,30 @@ func TestKVGetRawBorrowsBytes(t *testing.T) {
 	db.Read(TxMetadata{}, check)
 	db.Write(TxMetadata{}, check)
 }
+
+func TestTx_OnCommit(t *testing.T) {
+	db := setup(t, basicSchema)
+	calls := 0
+	for _, tc := range []struct {
+		rollback, commitDespite bool
+		want                    int
+	}{
+		{true, false, 0}, {false, false, 1}, {true, true, 2},
+	} {
+		boom := errors.New("abort")
+		err := db.Tx(TxMetadata{}, true, func(tx *Tx) error {
+			tx.OnCommit(func() { calls++ })
+			tx.KVPutRaw(kubets, x("01"), []byte{1})
+			if tc.commitDespite {
+				tx.CommitDespiteError()
+			}
+			if tc.rollback {
+				return boom
+			}
+			return nil
+		})
+		if (err != nil) != tc.rollback || calls != tc.want {
+			t.Fatalf("after %+v: calls=%d, err=%v", tc, calls, err)
+		}
+	}
+}
