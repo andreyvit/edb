@@ -142,7 +142,7 @@ func TestKVGetRawScript(t *testing.T) {
 			t.Fatal("guest modified database value")
 		}
 	}
-	db.Read(check)
+	db.Read(TxMetadata{}, check)
 	db.Write(TxMetadata{}, check)
 	if *(*byte)(escaped.SliceReadData()) != 19 {
 		t.Fatal("escaped byte changed")
@@ -157,7 +157,7 @@ func TestCursorYieldedKeys(t *testing.T) {
 	db.Write(TxMetadata{}, func(tx *Tx) {
 		tx.KVPutRaw(wumpets, key, buildKV(0x42, 0x55).Bytes())
 	})
-	db.Read(func(tx *Tx) {
+	db.Read(TxMetadata{}, func(tx *Tx) {
 		for _, tc := range []struct {
 			name string
 			cur  *KVCursor
@@ -221,7 +221,7 @@ func BenchmarkKVGetRawScript(b *testing.B) {
 	for _, size := range []int{64, 4096, 65536} {
 		db := setup(b, basicSchema)
 		db.Write(TxMetadata{}, func(tx *Tx) { tx.KVPutRaw(kubets, []byte("k"), bytes.Repeat([]byte{19}, size)) })
-		db.Read(func(tx *Tx) {
+		db.Read(TxMetadata{}, func(tx *Tx) {
 			args := scriptKVArgs(b, s, tx)
 			for _, name := range []string{"Read", "Write", "Escape"} {
 				b.Run(fmt.Sprintf("%s/%d", name, size), func(b *testing.B) {

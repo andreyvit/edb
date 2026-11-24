@@ -25,7 +25,7 @@ func testDynamicIndexParity[Key comparable](t *testing.T, format StorageFormat, 
 		rows.Put(tx, &typedTestRow[Key]{second, "bob", "vip"})
 		rows.Put(tx, &typedTestRow[Key]{third, "charlie", "standard"})
 	})
-	db.Read(func(tx *Tx) {
+	db.Read(TxMetadata{}, func(tx *Tx) {
 		for _, idx := range []*Index[string]{unique, group} {
 			if idx.IndexDef().KeyType() != reflect.TypeFor[string]() {
 				t.Fatal("index key type")
@@ -94,7 +94,7 @@ func testDynamicIndexParity[Key comparable](t *testing.T, format StorageFormat, 
 			t.Fatal(err)
 		}
 	})
-	db.Read(func(tx *Tx) {
+	db.Read(TxMetadata{}, func(tx *Tx) {
 		for _, strict := range []bool{false, true} {
 			db.strict = strict
 			for _, entry := range []struct {

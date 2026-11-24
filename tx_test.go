@@ -156,7 +156,7 @@ func TestKVGetRawOwnsBytes(t *testing.T) {
 		b[0]++
 		reads = append(reads, b)
 	}
-	db.Read(check)
+	db.Read(TxMetadata{}, check)
 	db.Write(TxMetadata{}, check)
 	db.Close()
 	for _, b := range reads {

@@ -77,7 +77,7 @@ func run(ctx context.Context, out io.Writer) {
 	}))
 
 	ensure(redeem(db, 101, 200))
-	db.Read(func(tx *edb.Tx) {
+	db.Read(edb.TxMetadata{}, func(tx *edb.Tx) {
 		fmt.Fprintf(out, "After redeeming 200 points: %d\n", PointBalance(Customers.Get(tx, 101)))
 	})
 }
