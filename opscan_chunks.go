@@ -173,6 +173,12 @@ func (s RowScan[Row, Key]) resumedChunk(limit int, after ScanBookmark) *RowChunk
 // with Own before leaving a chunk. Never mutate the scanned index while walking
 // its cursor; collect keys first, close the reader, then write.
 func ReadChunks[S chunkScan[C], C scanChunk](db *DB, metadata TxMetadata, limit int, query func(*Tx) S) iter.Seq[C] {
+	return ReadChunksIn(func(f func(*Tx)) { db.Read(metadata, f) }, limit, query)
+}
+
+// ReadChunksIn runs each chunk in a transaction supplied by read. The caller
+// controls its lifetime and must keep it open until the callback returns.
+func ReadChunksIn[S chunkScan[C], C scanChunk](read func(func(*Tx)), limit int, query func(*Tx) S) iter.Seq[C] {
 	if limit <= 0 {
 		panic("edb: chunk size must be positive")
 	}
@@ -180,7 +186,7 @@ func ReadChunks[S chunkScan[C], C scanChunk](db *DB, metadata TxMetadata, limit 
 		var after ScanBookmark
 		for {
 			more := false
-			db.Read(metadata, func(tx *Tx) {
+			read(func(tx *Tx) {
 				chunk := query(tx).resumedChunk(limit, after)
 				state := chunk.state()
 				if state.Tx() != tx {
