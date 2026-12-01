@@ -95,6 +95,28 @@ func (b *IndexBuilder) addEncoded(idx *IndexDef, encode func(*flatEncoder)) *Ind
 	return &b.rows[len(b.rows)-1]
 }
 
+func (ib *IndexBuilder) writeEntries(tx *Tx, updating bool) {
+	ib.transferValuesTo(tx)
+	var idx *IndexDef
+	var idxBuck storageBucket
+	for _, ir := range ib.rows {
+		if ir.Index != idx {
+			idx = ir.Index
+			idxBuck = tx.stx.Bucket(ib.ts.table.name, idx.buck)
+			if idxBuck == nil {
+				panic(fmt.Errorf("missing bucket for index %v", idx.FullName()))
+			}
+		}
+		if updating {
+			// Check the stored value: a unique key can now point to another row.
+			if stored := idxBuck.Get(ir.KeyRaw); stored != nil && bytes.Equal(stored, ir.ValueRaw) {
+				continue
+			}
+		}
+		ensure(idxBuck.Put(ir.KeyRaw, ir.ValueRaw))
+	}
+}
+
 func (b *IndexBuilder) transferValuesTo(tx *Tx) {
 	for i := range b.rowsBuf.buffers {
 		buffers := &b.rowsBuf.buffers[i]

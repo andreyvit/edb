@@ -191,20 +191,7 @@ func (tx *Tx) putVal(tbl *TableDef, keyVal, rowVal reflect.Value, edited []byte)
 		findRemovedIndexKeys(old.Index, ib.rows, del)
 	}
 
-	// put new index entries (do it even if isIndexKeySetUnchanged, in cases values have changed)
-	ib.transferValuesTo(tx)
-	var idx *IndexDef
-	var idxBuck storageBucket
-	for _, ir := range ib.rows {
-		if ir.Index != idx {
-			idx = ir.Index
-			idxBuck = tx.stx.Bucket(tbl.name, idx.buck)
-			if idxBuck == nil {
-				panic(fmt.Errorf("missing bucket for index %v", idx.FullName()))
-			}
-		}
-		ensure(idxBuck.Put(ir.KeyRaw, ir.ValueRaw))
-	}
+	ib.writeEntries(tx, oldValueRaw != nil && !tx.reindexing)
 
 	complete = true
 	var previous *value

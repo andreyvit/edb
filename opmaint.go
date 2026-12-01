@@ -97,15 +97,13 @@ func (tx *Tx) putStoredRow(t *TableDef, key []byte, v *value) {
 	ts := tx.db.tableState(t)
 	ib := tx.buildStoredRowIndexes(t, key, v)
 	defer ib.release()
-	ib.transferValuesTo(tx)
-	if raw := b.Get(key); raw != nil {
+	raw := b.Get(key)
+	if raw != nil {
 		var old value
 		ensure(old.decode(raw, false))
 		findRemovedIndexKeys(old.Index, ib.rows, prepareToDeleteIndexEntries(tx, ts))
 	}
-	for _, ir := range ib.rows {
-		ensure(nonNil(tx.stx.Bucket(t.name, ir.Index.buck)).Put(ir.KeyRaw, ir.ValueRaw))
-	}
+	ib.writeEntries(tx, raw != nil && !tx.reindexing)
 	out := reserveValueHeader(make([]byte, 0, maxValueHeaderSize+len(v.Data)))
 	out = append(out, v.Data...)
 	off := len(out)
