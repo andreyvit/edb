@@ -40,18 +40,41 @@ func (b *TableBuilder[Key]) SetRecordStorage(storage RecordStorage) {
 	}
 	t.binding = kvo.Bind(t.rowType, t.kvoModel)
 	t.binding = t.binding.WithGenerated(storage.Generated, storage.Mode)
-	t.rowLayout = row2.Compact2
-	if storage.Format == Fast2 {
-		t.rowLayout = row2.Fast2
-	}
+	t.rowLayout = packedLayout(storage.Format)
 	t.messagePackInserts = storage.MessagePackInserts
 }
 
 // Model returns the table's logical model.
 func (t *TableDef) Model() *kvo.Model { return t.kvoModel }
 
+func (t *TableDef) supportsRecords() bool { return t.rowType == nil || t.kvoModel != nil }
+func (t *TableDef) storesPacked() bool    { return t.rowType == nil || t.binding != nil }
+func (t *TableDef) primaryKeyProp() kvo.PropImpl {
+	if t.kvoModel == nil {
+		return nil
+	}
+	return t.kvoModel.PrimaryKey()
+}
+func (t *TableDef) validatePacked(raw []byte) error {
+	if t.binding != nil {
+		return t.binding.TryValidate(raw)
+	}
+	if t.rowType != nil {
+		return ErrNoRecordBinding
+	}
+	// The application supplies the model for each row. Check the packed object envelope here.
+	view, err := row2.TryOpen(raw)
+	if err != nil {
+		return err
+	}
+	if view.Missing() || view.Kind() != row2.Object {
+		return row2.ErrFormat
+	}
+	return nil
+}
+
 func (t *TableDef) packedView(raw []byte) (row2.View, ValueMeta, error) {
-	if t.binding == nil {
+	if !t.storesPacked() {
 		return row2.View{}, ValueMeta{}, ErrNoRecordBinding
 	}
 	if raw == nil {
@@ -64,7 +87,7 @@ func (t *TableDef) packedView(raw []byte) (row2.View, ValueMeta, error) {
 	return t.packedPayload(v)
 }
 func (t *TableDef) packedPayload(v value) (row2.View, ValueMeta, error) {
-	if t.binding == nil {
+	if !t.storesPacked() {
 		return row2.View{}, v.ValueMeta(), ErrNoRecordBinding
 	}
 	if v.Flags != vfKVO {
@@ -84,7 +107,7 @@ func (tx *Tx) storePackedRecord(t *TableDef, key any, row, current row2.View, me
 	if row.Missing() {
 		return meta, row2.ErrFormat
 	}
-	if t.kvoModel.PrimaryKey() != nil && !bytes.Equal(t.EncodeKey(key), t.EncodeKeyVal(t.recordKey(t.binding.Encoded(row)))) {
+	if t.primaryKeyProp() != nil && !bytes.Equal(t.EncodeKey(key), t.EncodeKeyVal(t.recordKey(t.binding.Encoded(row)))) {
 		return meta, errors.New("record primary key conflicts with supplied key")
 	}
 	if bytes.Equal(current.Raw(), row.Raw()) && meta.SchemaVer == t.latestSchemaVer {
@@ -92,13 +115,13 @@ func (tx *Tx) storePackedRecord(t *TableDef, key any, row, current row2.View, me
 	}
 	keyVal := t.ensureCorrectKeyType(reflect.ValueOf(key))
 	var native reflect.Value
-	if tx.isVerboseLoggingEnabled() {
+	if t.binding != nil && tx.isVerboseLoggingEnabled() {
 		native = t.NewRowVal()
 		if err := t.binding.TryDecode(row.Raw(), native.Elem()); err != nil {
 			return meta, err
 		}
 		t.SetRowKeyVal(native, keyVal)
-	} else if err := t.binding.TryValidate(row.Raw()); err != nil {
+	} else if err := t.validatePacked(row.Raw()); err != nil {
 		return meta, err
 	}
 	_, m := tx.putVal(t, keyVal, native, row.Raw())

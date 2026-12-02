@@ -44,6 +44,9 @@ func decodeTableRow(tbl *TableDef, keyRaw, valueRaw []byte, migrationTx *Tx, isM
 }
 
 func decodeTableRowFromValue(vle *value, tbl *TableDef, keyRaw []byte, tx *Tx) (reflect.Value, ValueMeta, error) {
+	if tbl.rowType == nil {
+		return reflect.Value{}, vle.ValueMeta(), fmt.Errorf("%s has no Go row type", tbl.name)
+	}
 	row := tbl.newRow(vle.SchemaVer)
 	meta, err := decodeRowValueInto(row, vle, tbl, keyRaw, tx)
 	return row, meta, err

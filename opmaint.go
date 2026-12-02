@@ -66,7 +66,7 @@ func (tx *Tx) reindexRow(c *RawTableCursor) {
 		return
 	}
 	t := c.Table()
-	if t.kvoModel != nil && !tx.isVerboseLoggingEnabled() {
+	if t.rowType == nil || t.kvoModel != nil && !tx.isVerboseLoggingEnabled() {
 		var v value
 		decodeTableValue(&v, t, c.RawKey(), c.RawRow(), false)
 		if v.Flags == vfKVO || t.directMessagePack() {
@@ -79,7 +79,7 @@ func (tx *Tx) reindexRow(c *RawTableCursor) {
 			payload := r.MessagePack()
 			if payload == nil {
 				payload = r.Snapshot().Raw()
-				ensure(t.binding.TryValidate(payload))
+				ensure(t.validatePacked(payload))
 			} else {
 				msgpack.Open(payload)
 			}

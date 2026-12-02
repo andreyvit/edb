@@ -87,6 +87,12 @@ func (tx *Tx) dumpIndex(w *strings.Builder, prefix string, f DumpFlags, idx *Ind
 }
 
 func (tx *Tx) dumpRow(w *strings.Builder, prefix string, f DumpFlags, tbl *TableDef, rowPos int, k, v []byte, migratorTx *Tx) {
+	if tbl.rowType == nil {
+		var row value
+		decodeTableValue(&row, tbl, k, v, false)
+		fmt.Fprintf(w, "%s.%d = (m%d s%d) <packed record, %d bytes>\n", prefix, rowPos, row.ModCount, row.SchemaVer, len(row.Data))
+		return
+	}
 	rowVal, rowMeta, err := decodeTableRow(tbl, k, v, migratorTx, false)
 	if err != nil {
 		fmt.Fprintf(w, "%s.%d = (m%d s%d) ** ERROR: %v\n", prefix, rowPos, rowMeta.ModCount, rowMeta.SchemaVer, err)

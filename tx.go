@@ -155,12 +155,15 @@ func (tx *Tx) Schema() *Schema {
 // OnChange installs a transaction-local handler. Notifications run after each
 // mutation, before commit (which may still roll back). No-op writes do not notify.
 // Request old/new records or independently decoded Go structs explicitly; deletes
-// have only an old value. Record notifications require a KVO model. The options
+// have only an old value. Record notifications require KVO record access. The options
 // map must not be modified while installed.
 func (tx *Tx) OnChange(opts map[*TableDef]ChangeFlags, f func(tx *Tx, chg *Change)) {
 	if f != nil {
 		for tbl, flags := range opts {
-			if flags.Contains(ChangeFlagNotify) && flags.ContainsAny(ChangeFlagIncludeNewRecord|ChangeFlagIncludeOldRecord) && (tbl == nil || tbl.kvoModel == nil) {
+			if flags.Contains(ChangeFlagNotify) && flags.ContainsAny(ChangeFlagIncludeOldGoStruct|ChangeFlagIncludeNewGoStruct) && tbl != nil && tbl.rowType == nil {
+				panic(fmt.Errorf("%s has no Go row type", tbl.name))
+			}
+			if flags.Contains(ChangeFlagNotify) && flags.ContainsAny(ChangeFlagIncludeNewRecord|ChangeFlagIncludeOldRecord) && (tbl == nil || !tbl.supportsRecords()) {
 				panic(ErrNoRecordBinding)
 			}
 		}

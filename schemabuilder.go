@@ -5,6 +5,7 @@ import (
 	"reflect"
 
 	"github.com/andreyvit/evm/kvo"
+	"github.com/andreyvit/evm/kvo/codec/row2"
 )
 
 type TableBuilder[Key any] struct {
@@ -26,38 +27,16 @@ func DefineTable[Key any](scm *Schema, name string, model *kvo.Model, f func(b *
 	if len(types) == 0 {
 		panic(fmt.Sprintf("DefineTable(%s): model needs a registered native struct", name))
 	}
-	rowPtrType := reflect.PointerTo(types[0])
-	tbl := &TableDef{
-		nameHash:        schemaNameHash(name),
-		schema:          scm,
-		kvoModel:        model,
-		pos:             len(scm.tables),
-		name:            name,
-		latestSchemaVer: 1,
-		rowTypePtr:      rowPtrType,
-		rowType:         rowPtrType.Elem(),
-		rowInfo:         reflectTypeWithoutCache(rowPtrType),
-		valueEnc:        defaultValueEncoding,
-		keyStringSep:    "|",
-		indicesByName:   make(map[string]*IndexDef),
+	tbl := newTable[Key](scm, name)
+	tbl.kvoModel = model
+	tbl.rowType = types[0]
+	tbl.rowTypePtr = reflect.PointerTo(tbl.rowType)
+	tbl.rowInfo = reflectTypeWithoutCache(tbl.rowTypePtr)
+	if keyType := reflect.TypeFor[Key](); keyType != tbl.rowInfo.keyField.Type {
+		panic(fmt.Errorf("DefineTable(%s): Key %v does not match primary key field %v.%s of type %v", name, keyType, tbl.rowType, tbl.rowInfo.keyField.Name, tbl.rowInfo.keyField.Type))
 	}
-	tbl.keyType = tbl.rowInfo.keyField.Type
-	if keyType := reflect.TypeFor[Key](); keyType != tbl.keyType {
-		panic(fmt.Errorf("DefineTable(%s): Key %v does not match primary key field %v.%s of type %v", name, keyType, tbl.rowType, tbl.rowInfo.keyField.Name, tbl.keyType))
-	}
-	tbl.keyEnc = flatEncodingOf(tbl.keyType)
 	scm.addTable(tbl)
-	tbl.zeroKey = tbl.keyEnc.encode(nil, reflect.Zero(tbl.keyType))
-
-	b := TableBuilder[Key]{
-		tbl: tbl,
-	}
-	f(&b)
-	for _, m := range b.migrators {
-		if m.toVer > tbl.latestSchemaVer {
-			panic(fmt.Sprintf("table %s: migrator version %d exceeds schema version %d", name, m.toVer, tbl.latestSchemaVer))
-		}
-	}
+	b := configureTable(tbl, f)
 	if tbl.binding == nil {
 		tbl.projection = kvo.Project(tbl.rowType, model, nil)
 	}
@@ -71,6 +50,51 @@ func DefineTable[Key any](scm *Schema, name string, model *kvo.Model, f func(b *
 	tbl.validateRecordPrimaryKey()
 
 	return &Table[Key]{typedTable[Key]{tbl}}
+}
+
+// DefineRecordTable registers packed KVO rows with an explicit database key.
+// The caller can attach a different logical model to each record.
+func DefineRecordTable[Key any](scm *Schema, name string, format StorageFormat, f func(*TableBuilder[Key])) *Table[Key] {
+	tbl := newTable[Key](scm, name)
+	tbl.rowLayout = packedLayout(format)
+	scm.addTable(tbl)
+	if b := configureTable(tbl, f); b.nativeSchema != nil {
+		panic("record-only tables have no native schema")
+	}
+	return &Table[Key]{typedTable[Key]{tbl}}
+}
+
+func newTable[Key any](scm *Schema, name string) *TableDef {
+	keyType := reflect.TypeFor[Key]()
+	keyEnc := flatEncodingOf(keyType)
+	return &TableDef{
+		schema: scm, name: name, nameHash: schemaNameHash(name), pos: len(scm.tables),
+		keyType: keyType, keyEnc: keyEnc, zeroKey: keyEnc.encode(nil, reflect.Zero(keyType)),
+		latestSchemaVer: 1, valueEnc: defaultValueEncoding, keyStringSep: "|",
+		indicesByName: make(map[string]*IndexDef),
+	}
+}
+func packedLayout(format StorageFormat) row2.Layout {
+	switch format {
+	case Compact2:
+		return row2.Compact2
+	case Fast2:
+		return row2.Fast2
+	default:
+		panic("DefineRecordTable requires Fast2 or Compact2")
+	}
+}
+func configureTable[Key any](tbl *TableDef, f func(*TableBuilder[Key])) *TableBuilder[Key] {
+	b := TableBuilder[Key]{
+		tbl: tbl,
+	}
+	f(&b)
+	for _, m := range b.migrators {
+		if m.toVer > tbl.latestSchemaVer {
+			panic(fmt.Sprintf("table %s: migrator version %d exceeds schema version %d", tbl.name, m.toVer, tbl.latestSchemaVer))
+		}
+	}
+	return &b
 }
 
 // SetIndexer builds secondary indexes from logical properties on any row format.

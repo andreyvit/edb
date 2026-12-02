@@ -121,7 +121,7 @@ func (tx *Tx) putVal(tbl *TableDef, keyVal, rowVal reflect.Value, edited []byte)
 	valueRaw := reserveValueHeader(valueBuf.data)
 	dataOff := len(valueRaw)
 	flags := vfDefault
-	if old.Flags == vfKVO || oldValueRaw == nil && tbl.binding != nil && !tbl.messagePackInserts {
+	if old.Flags == vfKVO || oldValueRaw == nil && tbl.storesPacked() && !tbl.messagePackInserts {
 		flags = vfKVO
 	}
 	switch {

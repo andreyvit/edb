@@ -91,8 +91,10 @@ func (scm *Schema) addTable(tbl *TableDef) {
 	scm.tablePositions[tbl] = len(scm.tables)
 	scm.tables = append(scm.tables, tbl)
 	scm.tablesByLowerName[strings.ToLower(tbl.name)] = tbl
-	scm.tablesByRowType[tbl.rowType] = tbl
-	scm.tablesByRowType[tbl.rowTypePtr] = tbl
+	if tbl.rowType != nil {
+		scm.tablesByRowType[tbl.rowType] = tbl
+		scm.tablesByRowType[tbl.rowTypePtr] = tbl
+	}
 }
 
 func (scm *Schema) addKVTable(tbl *KVTable) {

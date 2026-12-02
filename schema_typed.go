@@ -22,7 +22,7 @@ type typedTable[Key any] struct{ *tableDef }
 // and record model. Statically declared tables need no separate binding.
 func (t *TableDef) Typed[Key any]() Table[Key] {
 	checkTableKey[Key](t)
-	if t.Model() == nil {
+	if !t.supportsRecords() {
 		panic(fmt.Errorf("%s: %w", t.name, ErrNoRecordBinding))
 	}
 	return Table[Key]{typedTable[Key]{t}}

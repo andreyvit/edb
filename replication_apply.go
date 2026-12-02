@@ -81,11 +81,11 @@ func (db *DB) validateReplicationChange(c *ReplicationChange) error {
 			if !valueFlags(v.Flags).supported() || v.SchemaVer > maxSchemaVersion || v.SchemaVer > t.latestSchemaVer {
 				return errors.New("edb: unsupported replication row metadata")
 			}
+			if t.rowType == nil && valueFlags(v.Flags) != vfKVO {
+				return errPackedRecordRequired
+			}
 			if valueFlags(v.Flags) == vfKVO {
-				if t.binding == nil {
-					return ErrNoRecordBinding
-				}
-				if err := t.binding.TryValidate(v.Data); err != nil {
+				if err := t.validatePacked(v.Data); err != nil {
 					return err
 				}
 			}

@@ -153,13 +153,30 @@ func (c *RawIndexCursor) Record() kvo.Record {
 func (c *RawIndexCursor) TryRecord() (kvo.Record, ValueMeta, error) {
 	return c.tx.record(c.table, c.RawKey(), c.RawRow())
 }
+
+// DecodeRecordMemento reads the record carried by a cursor's ValueMemento.
+func (tx *Tx) DecodeRecordMemento(table AnyTable, key, memento []byte) (kvo.Record, ValueMeta, error) {
+	t := table.TableDef()
+	var v value
+	if err := v.decode(memento, true); err != nil {
+		return kvo.Record{}, ValueMeta{}, err
+	}
+	if v.Flags == vfKVO {
+		if err := t.validatePacked(v.Data); err != nil {
+			return kvo.Record{}, v.ValueMeta(), err
+		}
+	}
+	r, _, meta, err := tx.recordFromValue(t, key, &v)
+	return r, meta, err
+}
+
 func (tx *Tx) record(t *TableDef, k, raw []byte) (kvo.Record, ValueMeta, error) {
 	r, _, m, err := tx.recordValue(t, k, raw)
 	return r, m, err
 }
 func (tx *Tx) recordValue(t *TableDef, k, raw []byte) (kvo.Record, reflect.Value, ValueMeta, error) {
 	var none reflect.Value
-	if t.kvoModel == nil {
+	if !t.supportsRecords() {
 		return kvo.Record{}, none, ValueMeta{}, ErrNoRecordBinding
 	}
 	if raw == nil {
@@ -174,7 +191,7 @@ func (tx *Tx) recordValue(t *TableDef, k, raw []byte) (kvo.Record, reflect.Value
 
 func (tx *Tx) recordFromValue(t *TableDef, k []byte, v *value) (kvo.Record, reflect.Value, ValueMeta, error) {
 	var none reflect.Value
-	if t.kvoModel == nil {
+	if !t.supportsRecords() {
 		return kvo.Record{}, none, ValueMeta{}, ErrNoRecordBinding
 	}
 	if v.Flags == vfKVO {
@@ -217,7 +234,7 @@ func (t *TableDef) migrateOldRecord(tx *Tx, key []byte, r kvo.Record, version ui
 	e := r.Edit()
 	t.migrator(tx, key, e, version)
 	result := e.Record()
-	if t.kvoModel.PrimaryKey() != nil && !bytes.Equal(key, t.EncodeKeyVal(t.recordKey(result))) {
+	if t.primaryKeyProp() != nil && !bytes.Equal(key, t.EncodeKeyVal(t.recordKey(result))) {
 		panic("record migration changed primary key")
 	}
 	return result
@@ -230,6 +247,9 @@ func (t *TableDef) directMessagePack() bool {
 	return t.binding != nil && t.binding.DirectMessagePack()
 }
 func (t *TableDef) encodedRecord(v row2.View) kvo.Record {
+	if t.binding == nil {
+		return kvo.Encoded(v)
+	}
 	return t.binding.Encoded(v)
 }
 func (t *TableDef) messagePackRecord(raw []byte) kvo.Record {
@@ -249,10 +269,10 @@ func (t *TableDef) nativeRecord(row reflect.Value) kvo.Record {
 }
 
 func (t *TableDef) recordKey(r kvo.Record) reflect.Value {
-	if t.kvoModel == nil || t.kvoModel.PrimaryKey() == nil {
+	if t.primaryKeyProp() == nil {
 		panic(fmt.Sprintf("%s: record has no declared primary key; supply a key explicitly", t.name))
 	}
-	p := t.kvoModel.PrimaryKey()
+	p := t.primaryKeyProp()
 	if r.Model() == nil {
 		r = r.WithModel(t.kvoModel)
 	}
@@ -297,18 +317,18 @@ func (tx *Tx) putRecord(t *TableDef, key any, row kvo.Record, expected *ValueMet
 	if tx.closed || !tx.IsWritable() {
 		return zero, zero, errors.New("record put requires a write transaction")
 	}
-	if t.kvoModel == nil {
+	if !t.supportsRecords() {
 		return zero, zero, ErrNoRecordBinding
 	}
 	if row.Missing() {
 		return zero, zero, errors.New("cannot put a missing record")
 	}
-	if m := row.Model(); m != nil && m != t.kvoModel {
+	if m := row.Model(); t.kvoModel != nil && m != nil && m != t.kvoModel {
 		return zero, zero, errors.New("incorrect record model")
 	}
 	keyVal := t.ensureCorrectKeyType(reflect.ValueOf(key))
 	k := t.encodeKeyVal(nil, keyVal, false)
-	if t.kvoModel.PrimaryKey() != nil && !bytes.Equal(k, t.EncodeKeyVal(t.recordKey(row))) {
+	if t.primaryKeyProp() != nil && !bytes.Equal(k, t.EncodeKeyVal(t.recordKey(row))) {
 		return zero, zero, errors.New("record primary key conflicts with supplied key")
 	}
 	stored := t.dataBucketIn(tx).Get(k)
@@ -325,13 +345,16 @@ func (tx *Tx) putRecord(t *TableDef, key any, row kvo.Record, expected *ValueMet
 	if stored != nil && old.SchemaVer > t.latestSchemaVer {
 		return meta, meta, ErrRecordSchemaVersion
 	}
-	fast := old.Flags == vfKVO || stored == nil && t.binding != nil && !t.messagePackInserts
+	fast := old.Flags == vfKVO || stored == nil && t.storesPacked() && !t.messagePackInserts
 	if fast {
-		if t.binding == nil {
+		if !t.storesPacked() {
 			return meta, meta, ErrNoRecordBinding
 		}
 		var payload row2.View
 		if raw := row.MessagePack(); raw != nil {
+			if t.binding == nil {
+				return meta, meta, errPackedRecordRequired
+			}
 			// Crossing codecs must not silently discard unmodeled legacy data.
 			native := reflect.ValueOf(row.Native())
 			if !native.IsValid() || native.Type() != reflect.PointerTo(t.rowType) || !sameLegacyPayload(raw, t.encodeRowVal(nil, native), 0) {
@@ -468,7 +491,7 @@ func (tx *Tx) TryNewRecordEdit(tArg AnyTable, key any) (*RecordEdit, error) {
 	if tx.closed || !tx.IsWritable() {
 		return nil, errors.New("record insert requires a write transaction")
 	}
-	if t.kvoModel == nil {
+	if !t.supportsRecords() {
 		return nil, ErrNoRecordBinding
 	}
 	keyVal := t.ensureCorrectKeyType(reflect.ValueOf(key))
@@ -477,7 +500,7 @@ func (tx *Tx) TryNewRecordEdit(tArg AnyTable, key any) (*RecordEdit, error) {
 		return nil, errors.New("record already exists")
 	}
 	edit := &RecordEdit{tx: tx, table: t, key: k}
-	if t.binding != nil && !t.messagePackInserts {
+	if t.storesPacked() && !t.messagePackInserts {
 		edit.editor = kvo.Encoded(row2.Empty(t.rowLayout)).WithModel(t.kvoModel).Edit()
 	} else if t.directMessagePack() {
 		// New records use the same encoded editor as existing MessagePack
@@ -489,7 +512,7 @@ func (tx *Tx) TryNewRecordEdit(tArg AnyTable, key any) (*RecordEdit, error) {
 		edit.editor = t.nativeRecord(edit.row).Edit()
 	}
 	if !edit.row.IsValid() {
-		if prop := t.kvoModel.PrimaryKey(); prop != nil {
+		if prop := t.primaryKeyProp(); prop != nil {
 			// Use the native binding so composite and custom keys retain the
 			// same representation as keys stored by an ordinary row write.
 			seed := t.NewRowVal()
@@ -636,7 +659,7 @@ func (tx *Tx) TrySaveRecordWith(e *RecordEdit, prepare func(*kvo.Editor) error) 
 		}
 	}
 	if payload := e.editor.MessagePack(); payload != nil {
-		if t.kvoModel.PrimaryKey() != nil && !bytes.Equal(e.key, t.EncodeKeyVal(t.recordKey(t.messagePackRecord(payload)))) {
+		if t.primaryKeyProp() != nil && !bytes.Equal(e.key, t.EncodeKeyVal(t.recordKey(t.messagePackRecord(payload)))) {
 			return e.meta, errors.New("record edit changed primary key")
 		}
 		if e.original != nil && e.savedChanges == e.editor.Changes() && e.meta.SchemaVer == t.latestSchemaVer {
@@ -670,7 +693,7 @@ func (tx *Tx) TrySaveRecordWith(e *RecordEdit, prepare func(*kvo.Editor) error) 
 		next := e.editor.Snapshot()
 		// Compare encoded bytes before decoding the database key. Do not use
 		// Changes here: writes through Editor.Packed bypass that counter.
-		if t.kvoModel.PrimaryKey() == nil && bytes.Equal(current.Raw(), next.Raw()) && m.SchemaVer == t.latestSchemaVer {
+		if t.primaryKeyProp() == nil && bytes.Equal(current.Raw(), next.Raw()) && m.SchemaVer == t.latestSchemaVer {
 			return m, nil
 		}
 		m, err = tx.storePackedRecord(t, t.DecodeKeyVal(e.key).Interface(), next, current, m)
