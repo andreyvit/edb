@@ -109,12 +109,6 @@ func prepareTable(tx *Tx, tbl *TableDef, now time.Time) *tableState {
 
 func (ts *tableState) migrate(tx *Tx) {
 	tbl := ts.table
-	if !tx.allowsRowMigrations() {
-		if ts.hasPendingIndices() {
-			tx.Reindex(tbl, nil)
-		}
-		return
-	}
 	for _, is := range ts.Indices {
 		if !is.Built && is.index.initialFillMode == IndexInitialFillModeSkip {
 			// Skip mode only means this index does not request a startup backfill by
@@ -123,6 +117,12 @@ func (ts *tableState) migrate(tx *Tx) {
 			// pass.
 			is.Built = true
 		}
+	}
+	if !tx.allowsRowMigrations() {
+		if ts.hasPendingIndices() {
+			tx.Reindex(tbl, nil)
+		}
+		return
 	}
 	if ts.hasPendingIndices() {
 		start := time.Now()

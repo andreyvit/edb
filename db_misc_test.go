@@ -57,10 +57,20 @@ func TestDB_BoltSizeDescribeOpenTxnsAndSafeToQuit(t *testing.T) {
 }
 
 func TestDB_BoltReopenAddedIndexInitialFillModes(t *testing.T) {
-	isempty(t, reopenUsersByAddedNameIndex(t, legacyUsersDB(t)))
-	isempty(t, reopenUsersByAddedNameIndex(t, legacyUsersDB(t), IndexInitialFillModeSkip))
-	deepEqual(t, reopenUsersByAddedNameIndex(t, legacyUsersDB(t), IndexInitialFillModeBlocking), []ID{1})
-	isempty(t, reopenUsersByAddedNameIndex(t, legacyUsersDB(t), IndexOptSkipInitialFill))
+	for _, tc := range []struct {
+		name string
+		open Options
+	}{
+		{"primary", Options{IsTesting: true}},
+		{"replica", Options{IsTesting: true, LocalWrites: LocalWritePolicy{Mode: RejectLocalWrites}, RowMigrations: SkipRowMigrations}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			isempty(t, reopenUsersByAddedNameIndex(t, legacyUsersDB(t), tc.open))
+			isempty(t, reopenUsersByAddedNameIndex(t, legacyUsersDB(t), tc.open, IndexInitialFillModeSkip))
+			deepEqual(t, reopenUsersByAddedNameIndex(t, legacyUsersDB(t), tc.open, IndexInitialFillModeBlocking), []ID{1})
+			isempty(t, reopenUsersByAddedNameIndex(t, legacyUsersDB(t), tc.open, IndexOptSkipInitialFill))
+		})
+	}
 }
 
 func TestDB_BoltReopenBlockingFillAlsoPopulatesSkipIndex(t *testing.T) {
@@ -92,7 +102,7 @@ func legacyUsersDB(t testing.TB) string {
 	return path
 }
 
-func reopenUsersByAddedNameIndex(t testing.TB, path string, opts ...any) []ID {
+func reopenUsersByAddedNameIndex(t testing.TB, path string, openOpts Options, opts ...any) []ID {
 	t.Helper()
 
 	var emailIdx *IndexDef
@@ -107,7 +117,7 @@ func reopenUsersByAddedNameIndex(t testing.TB, path string, opts ...any) []ID {
 		})
 	}).TableDef()
 
-	db := must(Open(path, schema, Options{IsTesting: true}))
+	db := must(Open(path, schema, openOpts))
 	defer db.Close()
 
 	var ids []ID

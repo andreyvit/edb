@@ -501,7 +501,7 @@ func TestReplicationReplicaNeverMigrates(t *testing.T) {
 	tbl := DefineTable(sc, "users", testIndexAccess[User](indexName), func(b *TableBuilder[ID]) {
 		b.SetSchemaVersion(2)
 		b.AddMigrator(2, func(*Tx, ID, *kvo.Editor) { t.Error("replica migrator invoked") })
-		idx = b.AddIndex[string]("name", nil).IndexDef()
+		idx = b.AddIndex[string]("name", nil, IndexInitialFillModeBlocking).IndexDef()
 
 		b.SetIndexer(func(_ ID, r kvo.Record, ib *IndexBuilder) { ib.Add(idx, r.Get(indexName)) })
 	}).TableDef()

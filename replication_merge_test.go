@@ -28,7 +28,7 @@ func TestReplicationMergedMigrationPolicy_covers_native_records_and_reindex(t *t
 				table.latestSchemaVer = 2
 				var idx *IndexDef
 				builder := TableBuilder[string]{tbl: table}
-				idx = builder.AddIndex[string]("name", nil, IndexOptDeprecatedUnique).IndexDef()
+				idx = builder.AddIndex[string]("name", nil, IndexOptDeprecatedUnique, IndexInitialFillModeBlocking).IndexDef()
 
 				builder.SetIndexer(func(_ string, r kvo.Record, ib *IndexBuilder) { ib.Add(idx, r.GetValue(1).AsString()) })
 				migrations := 0

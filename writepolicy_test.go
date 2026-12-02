@@ -153,7 +153,7 @@ func TestRowMigrationPolicy_without_replication(t *testing.T) {
 			var idx *IndexDef
 			tbl := DefineTable(sc, "users", testIndexAccess[User](indexName), func(b *TableBuilder[ID]) {
 				b.SetSchemaVersion(2)
-				idx = b.AddIndex[string]("name", nil).IndexDef()
+				idx = b.AddIndex[string]("name", nil, IndexInitialFillModeBlocking).IndexDef()
 
 				b.SetIndexer(func(_ ID, r kvo.Record, ib *IndexBuilder) { ib.Add(idx, r.Get(indexName)) })
 				b.AddMigrator(2, func(*Tx, ID, *kvo.Editor) { t.Error("row migrator invoked despite skip policy") })
