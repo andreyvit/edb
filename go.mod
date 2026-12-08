@@ -3,7 +3,7 @@ module github.com/andreyvit/edb
 go 1.27.0
 
 require (
-	github.com/andreyvit/evm v0.2.1
+	github.com/andreyvit/evm v0.2.3
 	github.com/cespare/xxhash/v2 v2.3.0
 	github.com/vmihailenco/msgpack/v5 v5.3.5
 	go.etcd.io/bbolt v1.3.7
