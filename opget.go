@@ -117,6 +117,21 @@ func (tx *Tx) GetMeta(tblArg AnyTable, key any) ValueMeta {
 	return tx.GetMetaByKeyVal(tbl, reflect.ValueOf(key))
 }
 
+// TryGetMeta reads the stored row header. Missing rows return zero metadata.
+func (tx *Tx) TryGetMeta(tblArg AnyTable, key any) (ValueMeta, error) {
+	tbl := tblArg.TableDef()
+	keyVal := tbl.ensureCorrectKeyType(reflect.ValueOf(key))
+	keyBuf := acquireKeyBuffer()
+	keyRaw := tbl.encodeKeyVal(keyBuf.data, keyVal, true)
+	keyBuf.data = keyRaw[:0]
+	defer releaseKeyBuffer(keyBuf)
+	raw := tx.getRawByRawKey(tbl, keyRaw)
+	if raw == nil {
+		return ValueMeta{}, nil
+	}
+	return tryDecodeTableMeta(tbl, keyRaw, raw)
+}
+
 func (tx *Tx) GetMetaByKeyVal(tblArg AnyTable, keyVal reflect.Value) ValueMeta {
 	tbl := tblArg.TableDef()
 

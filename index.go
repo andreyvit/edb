@@ -95,8 +95,7 @@ func (b *IndexBuilder) addEncoded(idx *IndexDef, encode func(*flatEncoder)) *Ind
 	return &b.rows[len(b.rows)-1]
 }
 
-func (ib *IndexBuilder) writeEntries(tx *Tx, updating bool) {
-	ib.transferValuesTo(tx)
+func (ib *IndexBuilder) writeEntries(tx *Tx, updating bool) (changed bool) {
 	var idx *IndexDef
 	var idxBuck storageBucket
 	for _, ir := range ib.rows {
@@ -113,8 +112,16 @@ func (ib *IndexBuilder) writeEntries(tx *Tx, updating bool) {
 				continue
 			}
 		}
+		if !changed {
+			if !tx.written {
+				tx.markWritten()
+			}
+			ib.transferValuesTo(tx)
+			changed = true
+		}
 		ensure(idxBuck.Put(ir.KeyRaw, ir.ValueRaw))
 	}
+	return changed
 }
 
 func (b *IndexBuilder) transferValuesTo(tx *Tx) {

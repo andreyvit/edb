@@ -435,6 +435,7 @@ type RawCursor interface {
 	RowVal() (reflect.Value, ValueMeta)
 	TryRowVal() (reflect.Value, ValueMeta, error)
 	Meta() ValueMeta
+	TryMeta() (ValueMeta, error)
 	Row() (any, ValueMeta)
 	TryRow() (any, ValueMeta, error)
 	RawRow() []byte
@@ -612,6 +613,10 @@ func (c *RawTableCursor) Meta() ValueMeta {
 	return vle.ValueMeta()
 }
 
+func (c *RawTableCursor) TryMeta() (ValueMeta, error) {
+	return tryDecodeTableMeta(c.table, c.k, c.v)
+}
+
 func (c *RawTableCursor) Row() (any, ValueMeta) {
 	rowVal, rowMeta := c.RowVal()
 	return valToAny(rowVal), rowMeta
@@ -784,6 +789,10 @@ func (c *RawIndexCursor) Meta() ValueMeta {
 	var vle value
 	decodeTableValue(&vle, c.table, c.dk, dv, false)
 	return vle.ValueMeta()
+}
+
+func (c *RawIndexCursor) TryMeta() (ValueMeta, error) {
+	return tryDecodeTableMeta(c.table, c.dk, c.RawRow())
 }
 
 func (c *RawIndexCursor) Row() (any, ValueMeta) {

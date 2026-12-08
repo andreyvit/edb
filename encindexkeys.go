@@ -21,13 +21,32 @@ func appendIndexKeys(buf []byte, rows []IndexRow) []byte {
 }
 
 func decodeIndexKeys(data []byte, f func(ord uint64, key []byte)) {
+	ensure(tryDecodeIndexKeys(data, f))
+}
+
+func tryDecodeIndexKeys(data []byte, f func(ord uint64, key []byte)) error {
 	d := makeByteDecoder(data)
-	n := must(d.Uvarinti())
-	for i := 0; i < n; i++ {
-		ord := must(d.Uvarint())
-		key := must(d.VarBytes())
-		f(ord, key)
+	n, err := d.Uvarinti()
+	if err != nil {
+		return err
 	}
+	for range n {
+		ord, err := d.Uvarint()
+		if err != nil {
+			return err
+		}
+		key, err := d.VarBytes()
+		if err != nil {
+			return err
+		}
+		if f != nil {
+			f(ord, key)
+		}
+	}
+	if len(d.Buf) != 0 {
+		return dataErrf(data, d.Off(), nil, "trailing bytes after index keys")
+	}
+	return nil
 }
 
 type indexDiffer struct {
@@ -63,20 +82,35 @@ func findRemovedIndexKeys(oldData []byte, newRows indexRows, removed func(ord ui
 }
 
 func prepareToDeleteIndexEntries(tx *Tx, ts *tableState) func(ord uint64, key []byte) {
+	return prepareToDeleteIndexEntriesForRow(tx, ts, nil)
+}
+
+func prepareToDeleteIndexEntriesForRow(tx *Tx, ts *tableState, rowKey []byte) func(ord uint64, key []byte) {
 	var idxOrd uint64
+	var idx *IndexDef
 	var idxBuck storageBucket
 
 	return func(ord uint64, key []byte) {
 		if idxOrd != ord {
 			idxOrd = ord
-			if idx := ts.indexByOrdinal(ord); idx != nil {
+			idx = ts.indexByOrdinal(ord)
+			if idx != nil {
 				idxBuck = tx.stx.Bucket(ts.table.name, idx.buck)
 			} else {
 				idxBuck = nil
 			}
 		}
-		if idxBuck != nil { // If the index no longer exists, we don't spend time deleting values from it.
-			ensure(idxBuck.Delete(key))
+		if idxBuck == nil {
+			return
 		}
+		if rowKey != nil && idx.isUnique {
+			// A different row can now own this key, even if it is still in our tail.
+			var scratch [1][]byte
+			owner, err := decodeTupleInto(scratch[:0], idxBuck.Get(key))
+			if err == nil && len(owner) == 1 && !bytes.Equal(owner[0], rowKey) {
+				return
+			}
+		}
+		ensure(idxBuck.Delete(key))
 	}
 }

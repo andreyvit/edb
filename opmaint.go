@@ -1,6 +1,7 @@
 package edb
 
 import (
+	"bytes"
 	"errors"
 	"fmt"
 	"reflect"
@@ -58,6 +59,78 @@ func (tx *Tx) Reindex(tblArg AnyTable, idxArg AnyIndex) {
 	complete = true
 }
 
+// TryReindexKey repairs the local index entries for one row in a write
+// transaction, preserving its payload, codec, schema version and revision.
+// Missing rows return found=false and no error.
+// changed reports a repaired index entry or a rewritten stored index tail.
+func (tx *Tx) TryReindexKey(tblArg AnyTable, key any) (oldMeta, newMeta ValueMeta, found, changed bool, err error) {
+	t := tblArg.TableDef()
+	rawKey := t.EncodeKeyVal(t.ensureCorrectKeyType(reflect.ValueOf(key)))
+	b := t.dataBucketIn(tx)
+	v, ib, found, err := tx.prepareReindexKey(t, rawKey, b.Get(rawKey))
+	meta := v.ValueMeta()
+	if err != nil || !found {
+		return meta, meta, found, false, err
+	}
+	defer ib.release()
+	if !tx.IsWritable() {
+		return meta, meta, true, false, fmt.Errorf("reindex requires a write transaction")
+	}
+	tail := appendIndexKeys(nil, ib.rows)
+	tailChanged := !bytes.Equal(tail, v.Index)
+
+	complete := false
+	defer tx.guardReplicationMutation(&complete)
+	if tailChanged {
+		tx.markWritten()
+		findRemovedIndexKeys(v.Index, ib.rows, prepareToDeleteIndexEntriesForRow(tx, ib.ts, rawKey))
+		ensure(b.Put(rawKey, storedRowWithIndexTail(&v, tail)))
+	}
+	// The tail can be correct while the index bucket has lost its entries.
+	entriesChanged := ib.writeEntries(tx, true)
+	complete = true
+	return meta, meta, true, tailChanged || entriesChanged, nil
+}
+
+// TryValidateReindexKey validates the stored row and computes its index
+// entries without writing. Missing rows return found=false and no error.
+func (tx *Tx) TryValidateReindexKey(tblArg AnyTable, key any) (meta ValueMeta, found bool, err error) {
+	t := tblArg.TableDef()
+	rawKey := t.EncodeKeyVal(t.ensureCorrectKeyType(reflect.ValueOf(key)))
+	v, ib, found, err := tx.prepareReindexKey(t, rawKey, t.dataBucketIn(tx).Get(rawKey))
+	if ib != nil {
+		ib.release()
+	}
+	return v.ValueMeta(), found, err
+}
+
+func (tx *Tx) prepareReindexKey(t *TableDef, rawKey, raw []byte) (value, *IndexBuilder, bool, error) {
+	if raw == nil {
+		return value{}, nil, false, nil
+	}
+	var v value
+	if err := v.decode(raw, false); err != nil {
+		return value{}, nil, true, tableErrf(t, nil, rawKey, err, "value envelope")
+	}
+	if v.Flags == vfKVO {
+		if err := t.validatePacked(v.Data); err != nil {
+			return v, nil, true, tableErrf(t, nil, rawKey, err, "packed row")
+		}
+	}
+	if err := tryDecodeIndexKeys(v.Index, nil); err != nil {
+		return v, nil, true, tableErrf(t, nil, rawKey, err, "index tail")
+	}
+	// Index the stored contents, including on a database that has pending row migrations.
+	previousRaw := tx.rawWrites
+	tx.rawWrites = true
+	defer func() { tx.rawWrites = previousRaw }()
+	ib, err := tx.tryBuildStoredRowIndexes(t, rawKey, &v)
+	if err != nil {
+		return v, nil, true, tableErrf(t, nil, rawKey, err, "index stored row")
+	}
+	return v, ib, true, nil
+}
+
 // Reuse encoded data and apply schema migrations without decoding a Go struct.
 // Verbose logging and codecs without direct access still use native reads.
 func (tx *Tx) reindexRow(c *RawTableCursor) {
@@ -95,7 +168,10 @@ func (tx *Tx) reindexRow(c *RawTableCursor) {
 func (tx *Tx) putStoredRow(t *TableDef, key []byte, v *value) {
 	b := nonNil(tx.stx.Bucket(t.name, dataBucketName))
 	ts := tx.db.tableState(t)
-	ib := tx.buildStoredRowIndexes(t, key, v)
+	ib, err := tx.buildStoredRowIndexes(t, key, v)
+	if err != nil {
+		panic(fmt.Errorf("index stored row: %w", err))
+	}
 	defer ib.release()
 	raw := b.Get(key)
 	if raw != nil {
@@ -111,6 +187,14 @@ func (tx *Tx) putStoredRow(t *TableDef, key []byte, v *value) {
 	out = putValueHeader(out, v.Flags, v.SchemaVer, v.ModCount, off)
 	ensure(b.Put(key, out))
 }
+func storedRowWithIndexTail(v *value, tail []byte) []byte {
+	out := reserveValueHeader(make([]byte, 0, maxValueHeaderSize+len(v.Data)+len(tail)))
+	out = append(out, v.Data...)
+	off := len(out)
+	out = append(out, tail...)
+	return putValueHeader(out, v.Flags, v.SchemaVer, v.ModCount, off)
+}
+
 func (tx *Tx) deleteStoredRow(t *TableDef, key []byte) {
 	b := nonNil(tx.stx.Bucket(t.name, dataBucketName))
 	if raw := b.Get(key); raw != nil {
@@ -120,7 +204,23 @@ func (tx *Tx) deleteStoredRow(t *TableDef, key []byte) {
 	}
 	ensure(b.Delete(key))
 }
-func (tx *Tx) buildStoredRowIndexes(t *TableDef, key []byte, v *value) *IndexBuilder {
+
+// Indexers may read opaque fields the top-level packed validation cannot check.
+// Keep recovery around index construction, before the caller mutates buckets.
+func (tx *Tx) tryBuildStoredRowIndexes(t *TableDef, key []byte, v *value) (ib *IndexBuilder, err error) {
+	defer func() {
+		if p := recover(); p != nil {
+			if cause, ok := p.(error); ok {
+				err = cause
+			} else {
+				err = fmt.Errorf("indexer panic: %v", p)
+			}
+		}
+	}()
+	return tx.buildStoredRowIndexes(t, key, v)
+}
+
+func (tx *Tx) buildStoredRowIndexes(t *TableDef, key []byte, v *value) (*IndexBuilder, error) {
 	ib := makeIndexBuilder(tx.db.tableState(t), key)
 	ok := false
 	defer func() {
@@ -136,14 +236,14 @@ func (tx *Tx) buildStoredRowIndexes(t *TableDef, key []byte, v *value) *IndexBui
 			var err error
 			record, _, _, err = tx.recordFromValue(t, key, v)
 			if err != nil {
-				panic(fmt.Errorf("index stored row: %w", err))
+				return nil, err
 			}
 		}
 		t.runIndexers(tx, t.DecodeKeyVal(key), record, ib)
 	}
 	ib.finalize()
 	ok = true
-	return ib
+	return ib, nil
 }
 
 // Local rebuilds preserve source payload, codec, schema version and revision.

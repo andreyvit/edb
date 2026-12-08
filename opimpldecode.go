@@ -82,12 +82,25 @@ func decodeRowValueInto(row reflect.Value, vle *value, tbl *TableDef, keyRaw []b
 }
 
 func decodeTableValue(vle *value, tbl *TableDef, keyRaw, valueRaw []byte, isMemento bool) {
-	err := vle.decode(valueRaw, isMemento)
-	if err != nil {
-		err := tableErrf(tbl, nil, keyRaw, err, "")
+	if err := tryDecodeTableValue(vle, tbl, keyRaw, valueRaw, isMemento); err != nil {
 		log.Printf("** ERROR: %v", err)
 		panic(err)
 	}
+}
+
+func tryDecodeTableValue(v *value, tbl *TableDef, keyRaw, valueRaw []byte, isMemento bool) error {
+	if err := v.decode(valueRaw, isMemento); err != nil {
+		return tableErrf(tbl, nil, keyRaw, err, "")
+	}
+	return nil
+}
+
+func tryDecodeTableMeta(tbl *TableDef, keyRaw, valueRaw []byte) (ValueMeta, error) {
+	var v value
+	if err := tryDecodeTableValue(&v, tbl, keyRaw, valueRaw, false); err != nil {
+		return ValueMeta{}, err
+	}
+	return v.ValueMeta(), nil
 }
 
 func (tbl *TableDef) decodeRowInto(vle *value, rowVal reflect.Value) error {
