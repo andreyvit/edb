@@ -489,7 +489,7 @@ func TestReplicationBatchRetryPublishesOnlyCommittedAttempt(t *testing.T) {
 func TestReplicationReplicaNeverMigrates(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "db")
 	old := new(Schema)
-	DefineTable(old, "users", testTableModel[User](), func(b *TableBuilder[ID]) {}).TableDef()
+	DefineTable(old, "users", testTableModel[User](), func(b *TableBuilder[ID]) { b.SetStorageFormat(MsgPack) }).TableDef()
 	db, err := Open(path, old, Options{IsTesting: true})
 	if err != nil {
 		t.Fatal(err)
@@ -498,7 +498,8 @@ func TestReplicationReplicaNeverMigrates(t *testing.T) {
 	db.Close()
 	sc := new(Schema)
 	var idx *IndexDef
-	tbl := DefineTable(sc, "users", testIndexAccess[User](indexName), func(b *TableBuilder[ID]) {
+	tbl := DefineTable(sc, "users", testPartialIndexAccess[User](indexName), func(b *TableBuilder[ID]) {
+		b.SetStorageFormat(MsgPack)
 		b.SetSchemaVersion(2)
 		b.AddMigrator(2, func(*Tx, ID, *kvo.Editor) { t.Error("replica migrator invoked") })
 		idx = b.AddIndex[string]("name", nil, IndexInitialFillModeBlocking).IndexDef()
@@ -574,12 +575,14 @@ func TestReplicationCodecUpgradeAndPrivateEdits(t *testing.T) {
 	model := kvo.NewModel(modelSchema, entity, func(b *kvo.ModelBuilder) { b.Prop(modelSchema.MustPropByCode(modelProp)) })
 	sc := new(Schema)
 	tbl := DefineTable(sc, "rows", model, func(b *TableBuilder[uint64]) {
-		b.SetRecordStorage(RecordStorage{Format: Compact2, MessagePackInserts: true})
+		b.SetStorageFormat(Compact2)
 	}).TableDef()
 	sink := &replicationTestSink{}
 	source := openReplicationTest(t, sc, replicationCaptureOptions(sink))
 	replica := openReplicationTest(t, sc, replicationApplyOptions())
+	tbl.storageFormat = MsgPack
 	source.Write(TxMetadata{}, func(tx *Tx) { Put(tx, &keylessRecordRow{ID: 1, Name: "legacy"}) })
+	tbl.storageFormat = Compact2
 	source.Write(TxMetadata{}, func(tx *Tx) {
 		if !tx.UpgradeRecord(tbl, uint64(1)) {
 			t.Fatal("no codec upgrade")

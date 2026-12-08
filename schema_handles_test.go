@@ -18,16 +18,14 @@ func handleTestTable[Key any](t testing.TB, format StorageFormat) (*DB, *Table[K
 	schema := new(Schema)
 	var index *Index[string]
 	table := DefineTable(schema, "items", model, func(b *TableBuilder[Key]) {
-		if format != MessagePack {
-			b.SetRecordStorage(RecordStorage{Format: format})
-		}
+		b.SetStorageFormat(format)
 		index = b.AddIndex("group", func(_ *Tx, _ values.Value, r kvo.Record, yield func(string)) { yield(r.Get(group)) })
 	})
 	return setup(t, schema), table, index
 }
 
 func TestTypedHandles(t *testing.T) {
-	for _, format := range []StorageFormat{MessagePack, Fast2, Compact2} {
+	for _, format := range []StorageFormat{MsgPack, Fast2, Compact2} {
 		t.Run(format.String(), func(t *testing.T) {
 			t.Run("ID", func(t *testing.T) { testTypedHandles(t, format, ID(1), ID(2)) })
 			t.Run("string", func(t *testing.T) { testTypedHandles(t, format, "alice", "bob") })

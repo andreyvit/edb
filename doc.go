@@ -50,8 +50,8 @@ all components except the last, then the number of components.
 4. Data size (uvarint).
 5. Index size (uvarint).
 
-**Value data**: the row encoded as MessagePack, Fast2 or Compact2;
-see [StorageFormat]. The flags tell MessagePack rows from Fast2 and Compact2 rows.
+**Value data**: the row encoded as Compact2, Fast2 or MsgPack;
+see [StorageFormat]. The flags tell MsgPack rows from Fast2 and Compact2 rows.
 
 **Index key records** (inside a value) record the keys contributed by this row.
 If index computation changes in the future, we still need to know which index

@@ -16,7 +16,8 @@ func TestReindex_build_completion_and_rollback_do_not_depend_on_capture(t *testi
 			sc := new(Schema)
 			var idx *IndexDef
 			fail := false
-			tbl := DefineTable(sc, "users", testIndexAccess[User](indexName), func(b *TableBuilder[ID]) {
+			tbl := DefineTable(sc, "users", testPartialIndexAccess[User](indexName), func(b *TableBuilder[ID]) {
+				b.SetStorageFormat(MsgPack)
 				idx = b.AddIndex[string]("name", nil, IndexOptDeprecatedUnique).IndexDef()
 
 				b.SetIndexer(func(_ ID, r kvo.Record, ib *IndexBuilder) {

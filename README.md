@@ -89,7 +89,7 @@ var (
     customersByTagIndex   *edb.Index[string]
 
     Customers = edb.DefineTable(DBSchema, "customers", CustomerModel, func(b *edb.TableBuilder[uint64]) {
-        b.SetRecordStorage(edb.RecordStorage{Format: edb.Fast2})
+        b.SetStorageFormat(edb.Fast2)
         customersByEmailIndex = b.AddIndex("by_email", edbindexing.ByFieldIfNonZero(Customer_Email))
         customersByTagIndex = b.AddIndex("by_tag", func(_ *edb.Tx, _ values.Value, r kvo.Record, yield func(string)) {
             for tag := range r.Get(Customer_Tags).Iter() {
@@ -319,17 +319,17 @@ Values are encoded as MessagePack. Table and map names share one namespace.
 
 | Format | Use |
 | --- | --- |
-| MessagePack | Default for tables. |
-| Fast2 | Selected with `SetRecordStorage`. Fields are indexed for direct reads. |
-| Compact2 | Selected with `SetRecordStorage`. Smaller rows. |
-| Fast1 | Only for tables declared with `edb.DefineKVTable`, a separate older API. |
+| `Compact2` | Default for tables. Smaller rows. |
+| `Fast2` | Selected with `SetStorageFormat(edb.Fast2)`. Fields are indexed for direct reads. |
+| `MsgPack` | Selected with `SetStorageFormat(edb.MsgPack)`. Legacy format; required for partial models. |
+| `Fast1` | Only for tables declared with `edb.DefineKVTable`, a separate older API. |
 
-The format of a row does not limit how you read it. Struct reads, record reads and index callbacks work on MessagePack, Fast2 and Compact2 rows, and one table can hold rows in more than one format. The [KVO documentation](https://github.com/andreyvit/evm/blob/main/kvo/README.md) describes the encodings.
+The format of a row does not limit how you read it. Struct reads, record reads and index callbacks work on `MsgPack`, `Fast2` and `Compact2` rows, and one table can hold rows in more than one format. The [KVO documentation](https://github.com/andreyvit/evm/blob/main/kvo/README.md) describes the encodings.
 
-`SetRecordStorage` applies to **new keys**. A row that is already stored keeps its format when it is updated. To move a table to Fast2:
+`SetStorageFormat` applies to **new keys**. A row that is already stored keeps its format when it is updated. Complete models always bind the Go struct at startup, so a binary configured with `MsgPack` can already read and update `Fast2` and `Compact2` rows written by newer binaries. To move a table from `MsgPack` to `Fast2` or `Compact2`:
 
-1. Deploy `edb.RecordStorage{Format: edb.Fast2, MessagePackInserts: true}`. Every running binary can now read Fast2, and none writes it yet.
-2. Remove `MessagePackInserts`. New keys are stored as Fast2.
+1. Deploy a complete model with `b.SetStorageFormat(edb.MsgPack)`. Every running binary can now read `Fast2` and `Compact2` rows, while none writes them yet.
+2. Switch to `b.SetStorageFormat(edb.Fast2)` (or omit `SetStorageFormat` for the `Compact2` default). New keys use the new format.
 3. Convert the existing rows in write transactions:
 
 ```go

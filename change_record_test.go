@@ -23,9 +23,7 @@ func changeRecordSchema(format StorageFormat, configure ...func(*TableBuilder[st
 	m := kvo.NewModel(s, kvo.NewEntityType(s, "change", reflect.TypeFor[changeRecordRow]()), func(b *kvo.ModelBuilder) { b.Prop(name); b.Prop(s.MustPropByCode(tags)) })
 	schema := new(Schema)
 	table := DefineTable(schema, "changes", m, func(b *TableBuilder[string]) {
-		if format != MessagePack {
-			b.SetRecordStorage(RecordStorage{Format: format})
-		}
+		b.SetStorageFormat(format)
 		for _, f := range configure {
 			f(b)
 		}
@@ -34,7 +32,7 @@ func changeRecordSchema(format StorageFormat, configure ...func(*TableBuilder[st
 }
 
 func TestChangeRecordsAndGoStructs(t *testing.T) {
-	for _, format := range []StorageFormat{MessagePack, Fast2, Compact2} {
+	for _, format := range []StorageFormat{MsgPack, Fast2, Compact2} {
 		t.Run(format.String(), func(t *testing.T) {
 			schema, table := changeRecordSchema(format)
 			db := setup(t, schema)
@@ -106,7 +104,7 @@ func TestChangeRecordsAndGoStructs(t *testing.T) {
 }
 
 func TestChangeCallbackWritesAndRollback(t *testing.T) {
-	schema, table := changeRecordSchema(MessagePack)
+	schema, table := changeRecordSchema(MsgPack)
 	db := setup(t, schema)
 	db.Write(TxMetadata{}, func(tx *Tx) { Put(tx, &changeRecordRow{ID: "key", Name: "old"}) })
 	calls := 0
@@ -153,9 +151,11 @@ func TestChangeCallbackWritesAndRollback(t *testing.T) {
 
 func TestChangeRecordRegistrationRequiresModel(t *testing.T) {
 	schema := new(Schema)
-	table := DefineTable[string](schema, "unmodeled", testTableModel[changeRecordRow](), func(*TableBuilder[string]) {}).TableDef()
+	table := DefineTable[string](schema, "unmodeled", testTableModel[changeRecordRow](), func(b *TableBuilder[string]) {
+		b.SetStorageFormat(MsgPack)
+	}).TableDef()
 	table.kvoModel = nil
-	table.projection = nil
+	table.binding = nil
 	db := setup(t, schema)
 	db.Write(TxMetadata{}, func(tx *Tx) {
 		for _, flags := range []ChangeFlags{ChangeFlagIncludeOldRecord, ChangeFlagIncludeNewRecord} {
@@ -185,7 +185,7 @@ func TestChangeRecordRegistrationRequiresModel(t *testing.T) {
 // Measures only the notification boundary on already encoded wide values, so
 // index construction, storage I/O, and encoding do not obscure decode costs.
 func BenchmarkChangeNotifications(b *testing.B) {
-	for _, format := range []StorageFormat{MessagePack, Fast2, Compact2} {
+	for _, format := range []StorageFormat{MsgPack, Fast2, Compact2} {
 		for _, mode := range []struct {
 			name  string
 			flags ChangeFlags
@@ -251,10 +251,14 @@ type changeProjectedRow struct {
 func TestChangeProjectionDecodesGoStructsOnlyOnRequest(t *testing.T) {
 	s := kvo.NewSchema()
 	name := kvo.NewStringProp[string](s, 1, "name", kvo.TMachineString)
-	m := kvo.NewModel(s, kvo.NewEntityType(s, "projection"), func(b *kvo.ModelBuilder) { b.Prop(name) })
+	m := kvo.NewModel(s, kvo.NewEntityType(s, "projection"), func(b *kvo.ModelBuilder) {
+		b.Partial()
+		b.Prop(name)
+	})
 	schema := new(Schema)
 	m.RegisterNativeType(reflect.TypeFor[changeProjectedRow](), map[kvo.PropCode]string{1: "Name"})
 	table := DefineTable(schema, "projection", m, func(b *TableBuilder[uint64]) {
+		b.SetStorageFormat(MsgPack)
 	}).TableDef()
 	db := setup(t, schema)
 	db.Write(TxMetadata{}, func(tx *Tx) { Put(tx, &changeProjectedRow{1, "old", "unmodeled"}) })

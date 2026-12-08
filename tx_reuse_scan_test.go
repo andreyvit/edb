@@ -13,7 +13,8 @@ func TestTxReuseBuffersScanRetention(t *testing.T) {
 	schema := &Schema{}
 	var unique *IndexDef
 	var group *IndexDef
-	DefineTable(schema, "scan_retention", testIndexAccess[txReuseGrowthRow](indexEntries), func(b *TableBuilder[string]) {
+	DefineTable(schema, "scan_retention", testPartialIndexAccess[txReuseGrowthRow](indexEntries), func(b *TableBuilder[string]) {
+		b.SetStorageFormat(MsgPack)
 		unique = b.AddIndex[string]("unique", nil, IndexOptDeprecatedUnique).IndexDef()
 		group = b.AddIndex[string]("group", nil).IndexDef()
 		b.SetIndexer(func(key string, row kvo.Record, ib *IndexBuilder) {

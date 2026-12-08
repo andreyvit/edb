@@ -18,8 +18,17 @@ var (
 	indexEntries     = kvo.NewListProp(indexModels, 7, "Entries", kvo.ListOf(kvo.TMachineString), values.StringCodec[string]())
 )
 
-// Test projections describe only indexed fields; ordinary row payloads stay unchanged.
+// Test models for complete structs where all persisted fields are covered by props.
 func testIndexAccess[Row any](props ...kvo.PropertyCode) *kvo.Model {
+	return buildTestIndexAccess[Row](false, props...)
+}
+
+// Test projections describe only indexed fields; ordinary row payloads stay unchanged.
+func testPartialIndexAccess[Row any](props ...kvo.PropertyCode) *kvo.Model {
+	return buildTestIndexAccess[Row](true, props...)
+}
+
+func buildTestIndexAccess[Row any](partial bool, props ...kvo.PropertyCode) *kvo.Model {
 	schema := kvo.NewSchema()
 	typ := reflect.TypeFor[Row]()
 	fields := map[uint64]string{}
@@ -33,6 +42,9 @@ func testIndexAccess[Row any](props ...kvo.PropertyCode) *kvo.Model {
 		fields[p.Code()] = name
 	}
 	model := kvo.NewModel(schema, kvo.NewEntityType(schema, typ.Name()), func(b *kvo.ModelBuilder) {
+		if partial {
+			b.Partial()
+		}
 		for _, p := range props {
 			b.Prop(p)
 		}

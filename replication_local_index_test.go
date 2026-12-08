@@ -214,7 +214,7 @@ func TestReplicationApply_maintains_destination_raw_KV_indexes(t *testing.T) {
 }
 
 func TestReplicationApply_maintains_encoded_record_indexes(t *testing.T) {
-	for _, format := range []StorageFormat{MessagePack, Fast2, Compact2} {
+	for _, format := range []StorageFormat{MsgPack, Fast2, Compact2} {
 		t.Run(format.String(), func(t *testing.T) {
 			ks := kvo.NewSchema()
 			entity := kvo.NewEntityType(ks, "row", reflect.TypeFor[keylessRecordRow]())
@@ -224,12 +224,7 @@ func TestReplicationApply_maintains_encoded_record_indexes(t *testing.T) {
 			var idx *IndexDef
 			tbl := DefineTable(sc, "rows", model, func(b *TableBuilder[uint64]) {
 				idx = b.AddIndex[string]("name", nil, IndexOptDeprecatedUnique).IndexDef()
-
-				storageFormat := format
-				if format == MessagePack {
-					storageFormat = Compact2
-				}
-				b.SetRecordStorage(RecordStorage{Format: storageFormat, MessagePackInserts: format == MessagePack})
+				b.SetStorageFormat(format)
 				b.SetIndexer(func(_ uint64, r kvo.Record, ib *IndexBuilder) { ib.Add(idx, r.GetValue(1).AsString()) })
 			}).TableDef()
 			sink := &replicationTestSink{}

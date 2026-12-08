@@ -92,7 +92,7 @@ func decodeTableValue(vle *value, tbl *TableDef, keyRaw, valueRaw []byte, isMeme
 
 func (tbl *TableDef) decodeRowInto(vle *value, rowVal reflect.Value) error {
 	if vle.Flags == vfKVO {
-		if tbl.binding == nil {
+		if !tbl.hasCompleteBinding() {
 			return ErrNoRecordBinding
 		}
 		return tbl.binding.TryDecode(vle.Data, rowVal.Elem())

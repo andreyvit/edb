@@ -43,7 +43,7 @@ var (
 	customersByTagIndex   *edb.Index[string]
 
 	Customers = edb.DefineTable(DBSchema, "customers", CustomerModel, func(b *edb.TableBuilder[uint64]) {
-		b.SetRecordStorage(edb.RecordStorage{Format: edb.Fast2})
+		b.SetStorageFormat(edb.Fast2)
 		customersByEmailIndex = b.AddIndex("by_email", edbindexing.ByFieldIfNonZero(Customer_Email))
 		customersByTagIndex = b.AddIndex("by_tag", func(_ *edb.Tx, _ values.Value, r kvo.Record, yield func(string)) {
 			for tag := range r.Get(Customer_Tags).Iter() {

@@ -11,8 +11,8 @@ import (
 func TestRecordTable(t *testing.T) {
 	type key struct{ Owner, Model, ID uint64 }
 	schema := new(Schema)
-	customer := DefineRecordTable(schema, "customer-data", Compact2, func(*TableBuilder[key]) {})
-	tenant := DefineRecordTable(schema, "tenant-data", Compact2, func(*TableBuilder[key]) {})
+	customer := DefineTable[key](schema, "customer-data", nil, nil)
+	tenant := DefineTable[key](schema, "tenant-data", nil, nil)
 	props := kvo.NewSchema()
 	title := kvo.NewProp(props, 1, "title", kvo.TMachineString, nil)
 	list := kvo.NewModel(props, kvo.NewEntityType(props, "list"), func(b *kvo.ModelBuilder) {
@@ -68,7 +68,9 @@ func TestRecordTable(t *testing.T) {
 
 func TestRecordTableReplication(t *testing.T) {
 	schema := new(Schema)
-	table := DefineRecordTable(schema, "records", Fast2, func(*TableBuilder[uint64]) {})
+	table := DefineTable(schema, "records", nil, func(b *TableBuilder[uint64]) {
+		b.SetStorageFormat(Fast2)
+	})
 	sink := &replicationTestSink{}
 	source := openReplicationTest(t, schema, replicationCaptureOptions(sink))
 	replica := openReplicationTest(t, schema, replicationApplyOptions())

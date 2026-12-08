@@ -93,14 +93,12 @@ func TestHelpersAcrossRepresentations(t *testing.T) {
 }
 
 func TestHelperIndexUpdates(t *testing.T) {
-	for _, format := range []edb.StorageFormat{edb.MessagePack, edb.Fast2, edb.Compact2} {
+	for _, format := range []edb.StorageFormat{edb.MsgPack, edb.Fast2, edb.Compact2} {
 		t.Run(format.String(), func(t *testing.T) {
 			scm := new(edb.Schema)
 			var byRef, byNonzeroRef, byTag *edb.IndexDef
 			table := edb.DefineTable(scm, "items", model, func(b *edb.TableBuilder[uint64]) {
-				if format != edb.MessagePack {
-					b.SetRecordStorage(edb.RecordStorage{Format: format})
-				}
+				b.SetStorageFormat(format)
 				byRef = b.AddIndex("ref", edbindexing.ByField(ref)).IndexDef()
 				byNonzeroRef = b.AddIndex("nonzero_ref", edbindexing.ByFieldIfNonZero(ref)).IndexDef()
 				byTag = b.AddIndex("tag", edbindexing.ByScalarList(tags)).IndexDef()

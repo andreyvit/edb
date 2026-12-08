@@ -11,7 +11,8 @@ import (
 func TestSchemaComposition(t *testing.T) {
 	source := new(Schema)
 	var byName *IndexDef
-	users := DefineTable(source, "users", testIndexAccess[User](indexName), func(b *TableBuilder[ID]) {
+	users := DefineTable(source, "users", testPartialIndexAccess[User](indexName), func(b *TableBuilder[ID]) {
+		b.SetStorageFormat(MsgPack)
 		byName = b.AddIndex[string]("name", nil).IndexDef()
 		b.SetIndexer(func(key ID, u kvo.Record, ib *IndexBuilder) { ib.Add(byName, u.Get(indexName)) })
 	}).TableDef()
@@ -21,13 +22,13 @@ func TestSchemaComposition(t *testing.T) {
 	sourceDB := setup(t, source)
 
 	combined := new(Schema)
-	DefineTable(combined, "posts", testTableModel[Post](), func(*TableBuilder[string]) {}).TableDef()
+	DefineTable(combined, "posts", testTableModel[Post](), func(b *TableBuilder[string]) { b.SetStorageFormat(MsgPack) }).TableDef()
 	combined.Include(source)
 	if combined.KVTableNamed("RAW") != raw || combined.TableNamed("USERS") != users || combined.TableByRowType(reflect.TypeFor[*User]()) != users {
 		t.Fatal("composition did not preserve table identities and lookups")
 	}
 	outer := new(Schema)
-	DefineTable(outer, "widgets", testTableModel[Widget](), func(*TableBuilder[AB]) {}).TableDef()
+	DefineTable(outer, "widgets", testTableModel[Widget](), func(b *TableBuilder[AB]) { b.SetStorageFormat(MsgPack) }).TableDef()
 	outer.Include(combined)
 
 	for name, db := range map[string]*DB{"source": sourceDB, "combined": setup(t, combined), "outer": setup(t, outer)} {
@@ -67,7 +68,7 @@ func TestSchemaRegistrationNamespace(t *testing.T) {
 		add  func(*Schema, string)
 	}{
 		{"table", func(s *Schema, name string) {
-			DefineTable(s, name, testTableModel[User](), func(*TableBuilder[ID]) {}).TableDef()
+			DefineTable(s, name, testTableModel[User](), func(b *TableBuilder[ID]) { b.SetStorageFormat(MsgPack) }).TableDef()
 		}},
 		{"KV table", func(s *Schema, name string) { DefineRawTable(s, name, nil) }},
 		{"singleton map", func(s *Schema, name string) { AddKVMap(s, name) }},
@@ -89,7 +90,7 @@ func TestSchemaRegistrationNamespace(t *testing.T) {
 							return
 						}
 						peer := new(Schema)
-						DefineTable(peer, "unrelated", testTableModel[Post](), func(*TableBuilder[string]) {}).TableDef()
+						DefineTable(peer, "unrelated", testTableModel[Post](), func(b *TableBuilder[string]) { b.SetStorageFormat(MsgPack) }).TableDef()
 						second.add(peer, "ITEMS")
 						s.Include(peer)
 					})
@@ -104,9 +105,9 @@ func TestSchemaRegistrationNamespace(t *testing.T) {
 
 func TestSchemaCompositionRowTypeCollision(t *testing.T) {
 	s, peer := new(Schema), new(Schema)
-	original := DefineTable(s, "users", testTableModel[User](), func(*TableBuilder[ID]) {}).TableDef()
-	DefineTable(peer, "posts", testTableModel[Post](), func(*TableBuilder[string]) {}).TableDef()
-	DefineTable(peer, "other_users", testTableModel[User](), func(*TableBuilder[ID]) {}).TableDef()
+	original := DefineTable(s, "users", testTableModel[User](), func(b *TableBuilder[ID]) { b.SetStorageFormat(MsgPack) }).TableDef()
+	DefineTable(peer, "posts", testTableModel[Post](), func(b *TableBuilder[string]) { b.SetStorageFormat(MsgPack) }).TableDef()
+	DefineTable(peer, "other_users", testTableModel[User](), func(b *TableBuilder[ID]) { b.SetStorageFormat(MsgPack) }).TableDef()
 	assertRegistrationPanic(t, "row type", func() { s.Include(peer) })
 	if len(s.Tables()) != 1 || s.TableByRowType(reflect.TypeFor[User]()) != original || s.TableNamed("posts") != nil {
 		t.Fatal("row type collision partially changed schema")

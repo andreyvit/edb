@@ -43,9 +43,7 @@ func typedTestTable[Key any](t testing.TB, format StorageFormat) (*DB, RowTable[
 	schema := new(Schema)
 	var byName, byGroup *IndexDef
 	table := DefineTable(schema, "items", model, func(b *TableBuilder[Key]) {
-		if format != MessagePack {
-			b.SetRecordStorage(RecordStorage{Format: format})
-		}
+		b.SetStorageFormat(format)
 		byName = b.AddIndex[string]("name", func(tx *Tx, pk values.Value, r kvo.Record, yield func(string)) {
 			if tx == nil {
 				t.Fatal("missing transaction")
@@ -65,7 +63,7 @@ func typedTestTable[Key any](t testing.TB, format StorageFormat) (*DB, RowTable[
 }
 
 func TestTypedTablesAndLookup(t *testing.T) {
-	for _, format := range []StorageFormat{MessagePack, Fast2, Compact2} {
+	for _, format := range []StorageFormat{MsgPack, Fast2, Compact2} {
 		t.Run(format.String(), func(t *testing.T) {
 			t.Run("named ID", func(t *testing.T) { testTypedTables(t, format, ID(1), ID(2), ID(3)) })
 			t.Run("small uint", func(t *testing.T) { testTypedTables(t, format, uint16(256), uint16(257), uint16(258)) })
@@ -146,7 +144,7 @@ func testTypedTables[Key comparable](t *testing.T, format StorageFormat, first, 
 }
 
 func TestTypedHandleValidation(t *testing.T) {
-	db, rows, byName, _ := typedTestTable[ID](t, MessagePack)
+	db, rows, byName, _ := typedTestTable[ID](t, MsgPack)
 	_ = db
 	table := rows.Table()
 	for _, f := range []func(){
@@ -160,7 +158,7 @@ func TestTypedHandleValidation(t *testing.T) {
 }
 
 func TestOrdinaryAndCheckedRecordWrites(t *testing.T) {
-	for _, format := range []StorageFormat{MessagePack, Fast2, Compact2} {
+	for _, format := range []StorageFormat{MsgPack, Fast2, Compact2} {
 		t.Run(format.String(), func(t *testing.T) {
 			db, rows, _, _ := typedTestTable[AB](t, format)
 			table := rows.Records()
@@ -216,7 +214,7 @@ func TestOrdinaryAndCheckedRecordWrites(t *testing.T) {
 }
 
 func TestTypedSavePreparation(t *testing.T) {
-	for _, format := range []StorageFormat{MessagePack, Fast2, Compact2} {
+	for _, format := range []StorageFormat{MsgPack, Fast2, Compact2} {
 		t.Run(format.String(), func(t *testing.T) {
 			db, rows, _, _ := typedTestTable[string](t, format)
 			table := rows.Records()

@@ -12,7 +12,7 @@ import (
 )
 
 func TestPerIndexCallbacks(t *testing.T) {
-	for _, format := range []StorageFormat{MessagePack, Fast2, Compact2} {
+	for _, format := range []StorageFormat{MsgPack, Fast2, Compact2} {
 		t.Run(format.String(), func(t *testing.T) {
 			calls := 0
 			var idx, lengths *IndexDef
@@ -131,7 +131,8 @@ func BenchmarkIndexCallback(b *testing.B) {
 				cb = func(_ *Tx, pk values.Value, r kvo.Record, yield func(uint64)) { yield(r.Get(indexGroupNumber)) }
 			}
 			var idx *IndexDef
-			table := DefineTable(schema, "rows", testIndexAccess[benchmarkRow](indexGroupNumber), func(tb *TableBuilder[uint64]) {
+			table := DefineTable(schema, "rows", testPartialIndexAccess[benchmarkRow](indexGroupNumber), func(tb *TableBuilder[uint64]) {
+				tb.SetStorageFormat(MsgPack)
 				idx = tb.AddIndex[uint64]("group", cb).IndexDef()
 				if !perIndex {
 					tb.SetIndexer(func(_ uint64, r kvo.Record, ib *IndexBuilder) { ib.Add(idx, r.Get(indexGroupNumber)) })
@@ -162,7 +163,7 @@ func TestIndexCallbackReentrancyAndPanic(t *testing.T) {
 	var idx, sibling *IndexDef
 	var ts *tableState
 	var key []byte
-	schema, table := changeRecordSchema(MessagePack, func(b *TableBuilder[string]) {
+	schema, table := changeRecordSchema(MsgPack, func(b *TableBuilder[string]) {
 		idx = b.AddIndex[uint64]("nested", func(tx *Tx, pk values.Value, r kvo.Record, yield func(uint64)) {
 			if pk.R == 3 {
 				yield(999)
@@ -227,10 +228,11 @@ func TestPerIndexUpgradeChecks(t *testing.T) {
 					yield(name)
 				}).IndexDef()
 			})
-			table.messagePackInserts = true
 			db := setup(t, schema)
 			db.Write(TxMetadata{}, func(tx *Tx) {
+				table.storageFormat = MsgPack
 				Put(tx, &changeRecordRow{ID: "key", Name: "original"})
+				table.storageFormat = Fast2
 				before := bytes.Clone(table.dataBucketIn(tx).Get(table.EncodeKey("key")))
 				ok, err := tx.TryUpgradeRecord(table, "key")
 				if diverges {

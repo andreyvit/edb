@@ -10,7 +10,7 @@ import (
 )
 
 func TestEditRecordAcrossFormats(t *testing.T) {
-	for _, format := range []StorageFormat{MessagePack, Fast2, Compact2} {
+	for _, format := range []StorageFormat{MsgPack, Fast2, Compact2} {
 		t.Run(format.String(), func(t *testing.T) {
 			db, tbl, idx, _ := keyedRecordTable[keylessRecordRow](t, format, false)
 			db.Write(TxMetadata{}, func(tx *Tx) {
@@ -51,7 +51,7 @@ func TestEditRecordAcrossFormats(t *testing.T) {
 }
 
 func TestRecordConvenienceAndTryAPIs(t *testing.T) {
-	for _, format := range []StorageFormat{MessagePack, Fast2, Compact2} {
+	for _, format := range []StorageFormat{MsgPack, Fast2, Compact2} {
 		t.Run(format.String(), func(t *testing.T) {
 			db, tbl, idx, _ := keyedRecordTable[keylessRecordRow](t, format, false)
 			db.Write(TxMetadata{}, func(tx *Tx) {
@@ -90,7 +90,7 @@ func TestRecordConvenienceAndTryAPIs(t *testing.T) {
 						t.Fatal(gotMeta, err)
 					}
 				}
-				if format != MessagePack && tx.GetRecord(tbl, uint64(7)).GetValue(1).AsString() != "after" {
+				if format != MsgPack && tx.GetRecord(tbl, uint64(7)).GetValue(1).AsString() != "after" {
 					t.Fatal("incorrect KVO lookup")
 				}
 			})
@@ -140,7 +140,7 @@ func assertRecordErrorPanic(t *testing.T, f func()) {
 }
 
 func TestRecordReadAllocations(t *testing.T) {
-	for _, format := range []StorageFormat{MessagePack, Fast2, Compact2} {
+	for _, format := range []StorageFormat{MsgPack, Fast2, Compact2} {
 		t.Run(format.String(), func(t *testing.T) {
 			db, tbl, _, _ := keyedRecordTable[keylessRecordRow](t, format, false)
 			db.Write(TxMetadata{}, func(tx *Tx) {
@@ -210,7 +210,7 @@ func TestRecordReadAllocations(t *testing.T) {
 }
 
 func BenchmarkRecordRead(b *testing.B) {
-	for _, format := range []StorageFormat{MessagePack, Fast2, Compact2} {
+	for _, format := range []StorageFormat{MsgPack, Fast2, Compact2} {
 		b.Run(format.String(), func(b *testing.B) {
 			db, tbl, _, _ := keyedRecordTable[keylessRecordRow](b, format, false)
 			db.Write(TxMetadata{}, func(tx *Tx) { tx.PutByKey(tbl, uint64(1000), &keylessRecordRow{Name: "sample"}) })
@@ -236,7 +236,7 @@ func BenchmarkRecordRead(b *testing.B) {
 // Advance and read different rows on every invocation: warming a cursor must
 // not turn an exhausted no-op loop into a misleading zero-allocation result.
 func TestRecordIndexScanAllocations(t *testing.T) {
-	for _, format := range []StorageFormat{MessagePack, Fast2, Compact2} {
+	for _, format := range []StorageFormat{MsgPack, Fast2, Compact2} {
 		t.Run(format.String(), func(t *testing.T) {
 			db, tbl, idx, _ := keyedRecordTable[keylessRecordRow](t, format, false)
 			db.Write(TxMetadata{}, func(tx *Tx) {

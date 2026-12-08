@@ -47,9 +47,7 @@ func pathTable(t testing.TB, format StorageFormat) (*DB, *Table[uint64], *Index[
 	sc := new(Schema)
 	var idx *Index[string]
 	table := DefineTable(sc, "paths", m, func(b *TableBuilder[uint64]) {
-		if format != MessagePack {
-			b.SetRecordStorage(RecordStorage{Format: format})
-		}
+		b.SetStorageFormat(format)
 		idx = b.AddIndex("name", func(_ *Tx, _ values.Value, r kvo.Record, yield func(string)) { yield(r.Get(p.name)) })
 	})
 	return setup(t, sc), table, idx, p
@@ -59,15 +57,15 @@ func pathTable(t testing.TB, format StorageFormat) (*DB, *Table[uint64], *Index[
 // notifications. An invalid native codec makes accidental whole-row MessagePack
 // serialization fail, rather than allowing it to hide behind allocation counts.
 func TestRecordPathStaysEncoded(t *testing.T) {
-	for _, format := range []StorageFormat{MessagePack, Fast2, Compact2} {
+	for _, format := range []StorageFormat{MsgPack, Fast2, Compact2} {
 		t.Run(format.String(), func(t *testing.T) {
 			db, table, idx, p := pathTable(t, format)
-			table.valueEnc = encodingMethod(-1)
+			table.valueEnc = StorageFormat(255)
 			check := func(r kvo.Record) {
 				if r.Missing() {
 					return
 				}
-				if format == MessagePack {
+				if format == MsgPack {
 					if r.MessagePack() == nil {
 						t.Fatal("record became a Go struct")
 					}
@@ -131,7 +129,7 @@ func TestRecordPathStaysEncoded(t *testing.T) {
 }
 
 func TestRecordPathReadAllocations(t *testing.T) {
-	for _, format := range []StorageFormat{MessagePack, Fast2, Compact2} {
+	for _, format := range []StorageFormat{MsgPack, Fast2, Compact2} {
 		t.Run(format.String(), func(t *testing.T) {
 			db, table, _, p := pathTable(t, format)
 			db.Write(TxMetadata{}, func(tx *Tx) {
@@ -157,7 +155,7 @@ func TestRecordPathReadAllocations(t *testing.T) {
 // One warmed transaction; includes key handling, editor creation, index updates,
 // envelopes and bbolt writes, excludes transaction begin/commit and fsync.
 func BenchmarkRecordPath(b *testing.B) {
-	for _, format := range []StorageFormat{MessagePack, Fast2, Compact2} {
+	for _, format := range []StorageFormat{MsgPack, Fast2, Compact2} {
 		for _, op := range []string{"Read", "OpenSaveUnchanged", "EditSave", "NewSaveDelete"} {
 			b.Run(format.String()+"/"+op, func(b *testing.B) {
 				db, table, _, p := pathTable(b, format)

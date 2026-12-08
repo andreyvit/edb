@@ -33,7 +33,7 @@ func newReplicationRefactorFixture(t *testing.T, mode string) *replicationRefact
 	model := kvo.NewModel(ks, entity, func(b *kvo.ModelBuilder) { b.Prop(ks.MustPropByCode(1)) })
 	sc := new(Schema)
 	f.table = DefineTable(sc, "rows", model, func(b *TableBuilder[uint64]) {
-		b.SetRecordStorage(RecordStorage{Format: Compact2, MessagePackInserts: true})
+		b.SetStorageFormat(Compact2)
 	}).TableDef()
 	f.raw = DefineRawTable(sc, "raw", nil)
 	f.key = AddSingletonKey[string](AddKVMap(sc, "settings"), "key")
@@ -55,7 +55,9 @@ func newReplicationRefactorFixture(t *testing.T, mode string) *replicationRefact
 		return []byte("tenant"), nil
 	}
 	f.db = openReplicationTest(t, sc, opt)
+	f.table.storageFormat = MsgPack
 	f.db.Write(TxMetadata{}, func(tx *Tx) { Put(tx, &replicationRefactorRow{1, "seed"}) })
+	f.table.storageFormat = Compact2
 	return f
 }
 

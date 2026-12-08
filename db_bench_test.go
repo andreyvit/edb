@@ -176,7 +176,8 @@ func newBenchmarkFixture(b *testing.B) *benchmarkFixture {
 	b.Helper()
 	schema := &Schema{}
 	var index *IndexDef
-	DefineTable[uint64](schema, "rows", testIndexAccess[benchmarkRow](indexGroupNumber), func(builder *TableBuilder[uint64]) {
+	DefineTable[uint64](schema, "rows", testPartialIndexAccess[benchmarkRow](indexGroupNumber), func(builder *TableBuilder[uint64]) {
+		builder.SetStorageFormat(MsgPack)
 		index = builder.AddIndex[uint64]("group", nil).IndexDef()
 		builder.SetIndexer(func(key uint64, row kvo.Record, ib *IndexBuilder) {
 			ib.Add(index, row.Get(indexGroupNumber))

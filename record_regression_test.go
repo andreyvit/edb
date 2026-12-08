@@ -44,14 +44,12 @@ func TestRecordMixedWriteRegression(t *testing.T) {
 		b.Prop(tags)
 		b.Prop(child)
 	})
-	for _, format := range []StorageFormat{MessagePack, Fast2, Compact2} {
+	for _, format := range []StorageFormat{MsgPack, Fast2, Compact2} {
 		t.Run(format.String(), func(t *testing.T) {
 			schema := new(Schema)
 			var byName, byCount *IndexDef
 			table := DefineTable(schema, "rows", model, func(b *TableBuilder[uint64]) {
-				if format != MessagePack {
-					b.SetRecordStorage(RecordStorage{Format: format})
-				}
+				b.SetStorageFormat(format)
 				byName = b.AddIndex[string]("name", nil).IndexDef()
 				byCount = b.AddIndex[int64]("count", nil).IndexDef()
 				b.SetIndexer(func(_ uint64, r kvo.Record, ib *IndexBuilder) {

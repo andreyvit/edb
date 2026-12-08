@@ -4,7 +4,7 @@ import "testing"
 
 func TestSchemaNameHash_typed_handles_share_definition_hash(t *testing.T) {
 	sc := new(Schema)
-	table := DefineTable(sc, "typed", testTableModel[User](), func(*TableBuilder[ID]) {})
+	table := DefineTable(sc, "typed", testTableModel[User](), func(b *TableBuilder[ID]) { b.SetStorageFormat(MsgPack) })
 	if table.NameHash() != sc.NameHash("TYPED") || sc.TableByNameHash(table.NameHash()) != table.TableDef() {
 		t.Fatal("typed table hash differs from definition")
 	}
@@ -15,14 +15,14 @@ func TestSchemaNameHash_typed_handles_share_definition_hash(t *testing.T) {
 
 func TestSchemaNameHash_registration_composition_and_lookup(t *testing.T) {
 	source := new(Schema)
-	table := DefineTable(source, "Hello", testTableModel[User](), func(*TableBuilder[ID]) {}).TableDef()
+	table := DefineTable(source, "Hello", testTableModel[User](), func(b *TableBuilder[ID]) { b.SetStorageFormat(MsgPack) }).TableDef()
 	raw := DefineRawTable(source, "A", nil)
 	mp := AddKVMap(source, "Settings")
 	if table.NameHash() != 0x26c7827d889f6da3 || raw.NameHash() != 0xd24ec4f1a98c6e5b {
 		t.Fatalf("hash contract changed: %016x / %016x", table.NameHash(), raw.NameHash())
 	}
 	combined := new(Schema)
-	DefineTable(combined, "posts", testTableModel[Post](), func(*TableBuilder[string]) {}).TableDef()
+	DefineTable(combined, "posts", testTableModel[Post](), func(b *TableBuilder[string]) { b.SetStorageFormat(MsgPack) }).TableDef()
 	combined.Include(source)
 	for _, sc := range []*Schema{source, combined} {
 		if sc.NameHash("HELLO") != table.NameHash() || sc.NameHash("a") != raw.NameHash() || sc.NameHash("SETTINGS") != mp.NameHash() {
@@ -42,7 +42,7 @@ func TestSchemaNameHash_registration_composition_and_lookup(t *testing.T) {
 	other := new(Schema)
 	otherMap := AddKVMap(other, "settings")
 	otherRaw := DefineRawTable(other, "a", nil)
-	otherTable := DefineTable(other, "hello", testTableModel[User](), func(*TableBuilder[ID]) {}).TableDef()
+	otherTable := DefineTable(other, "hello", testTableModel[User](), func(b *TableBuilder[ID]) { b.SetStorageFormat(MsgPack) }).TableDef()
 	if otherTable.NameHash() != table.NameHash() || otherRaw.NameHash() != raw.NameHash() || otherMap.NameHash() != mp.NameHash() {
 		t.Fatal("case/order/schema instance changed hashes")
 	}
@@ -80,18 +80,18 @@ func TestSchemaNameHash_collision_panics_without_partial_registration(t *testing
 					var existing schemaNamedObject
 					switch existingKind {
 					case "table":
-						existing = DefineTable(sc, "existing", testTableModel[User](), func(*TableBuilder[ID]) {}).TableDef()
+						existing = DefineTable(sc, "existing", testTableModel[User](), func(b *TableBuilder[ID]) { b.SetStorageFormat(MsgPack) }).TableDef()
 					case "kv":
 						existing = DefineRawTable(sc, "existing", nil)
 					case "map":
 						existing = AddKVMap(sc, "existing")
 					}
 					peer := new(Schema)
-					prefix := DefineTable(peer, "prefix", testTableModel[Post](), func(*TableBuilder[string]) {}).TableDef()
+					prefix := DefineTable(peer, "prefix", testTableModel[Post](), func(b *TableBuilder[string]) { b.SetStorageFormat(MsgPack) }).TableDef()
 					var incoming schemaNamedObject
 					switch newKind {
 					case "table":
-						incoming = DefineTable(peer, "incoming", testTableModel[Widget](), func(*TableBuilder[AB]) {}).TableDef()
+						incoming = DefineTable(peer, "incoming", testTableModel[Widget](), func(b *TableBuilder[AB]) { b.SetStorageFormat(MsgPack) }).TableDef()
 					case "kv":
 						incoming = DefineRawTable(peer, "incoming", nil)
 					case "map":
@@ -146,7 +146,7 @@ func TestSchemaNameHash_collision_panics_without_partial_registration(t *testing
 
 func TestSchemaNameHash_resolves_replication_objects_across_schemas(t *testing.T) {
 	sourceSchema := new(Schema)
-	DefineTable(sourceSchema, "Users", testTableModel[User](), func(*TableBuilder[ID]) {}).TableDef()
+	DefineTable(sourceSchema, "Users", testTableModel[User](), func(b *TableBuilder[ID]) { b.SetStorageFormat(MsgPack) }).TableDef()
 	sourceRaw := DefineRawTable(sourceSchema, "Raw", nil)
 	sourceMap := AddKVMap(sourceSchema, "Globals")
 	sourceKey := AddSingletonKey[string](sourceMap, "version")
@@ -161,7 +161,7 @@ func TestSchemaNameHash_resolves_replication_objects_across_schemas(t *testing.T
 	destMap := AddKVMap(peer, "globals")
 	destKey := AddSingletonKey[string](destMap, "version")
 	destRaw := DefineRawTable(peer, "raw", nil)
-	DefineTable(peer, "users", testTableModel[User](), func(*TableBuilder[ID]) {}).TableDef()
+	DefineTable(peer, "users", testTableModel[User](), func(b *TableBuilder[ID]) { b.SetStorageFormat(MsgPack) }).TableDef()
 	destSchema := new(Schema)
 	destSchema.Include(peer)
 	replica := openReplicationTest(t, destSchema, replicationApplyOptions())

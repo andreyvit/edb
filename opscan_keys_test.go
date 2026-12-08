@@ -12,7 +12,7 @@ func TestKeyCursorSets(t *testing.T) {
 	t.Run("composite", func(t *testing.T) { testKeyCursorSets(t, []AB{{1, 1}, {1, 2}, {2, 1}, {2, 2}, {3, 1}}) })
 }
 func testKeyCursorSets[Key comparable](t *testing.T, keys []Key) {
-	db, rows, _, group := typedTestTable[Key](t, MessagePack)
+	db, rows, _, group := typedTestTable[Key](t, MsgPack)
 	records := rows.Records()
 	db.Write(TxMetadata{}, func(tx *Tx) {
 		for i, key := range keys {

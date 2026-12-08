@@ -26,6 +26,7 @@ func TestReleasedStorageFormats(t *testing.T) {
 	schema := new(Schema)
 	var byEmail *IndexDef
 	members := DefineTable(schema, "members", testIndexAccess[legacyMember](indexEmail), func(b *TableBuilder[uint64]) {
+		b.SetStorageFormat(MsgPack)
 		b.SetSchemaVersion(2)
 
 		byEmail = b.AddIndex[string]("email", nil, IndexOptDeprecatedUnique).IndexDef()

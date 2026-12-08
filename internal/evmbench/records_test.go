@@ -90,8 +90,10 @@ func newRecordFixture(t testing.TB, extra string, rows int, path string, opts ed
 		format = edb.Fast2
 	}
 	h := &recordHost{table: edb.DefineTable(schema, "customers", cm, func(b *edb.TableBuilder[uint64]) {
-		if !legacy {
-			b.SetRecordStorage(edb.RecordStorage{Format: format})
+		if legacy {
+			b.SetStorageFormat(edb.MsgPack)
+		} else {
+			b.SetStorageFormat(format)
 		}
 	}).TableDef()}
 	var err error
@@ -402,13 +404,13 @@ func TestTableBindings(t *testing.T) {
 	archivedModel := kvo.NewModel(models, kvo.NewEntityType(models, "archived_account", reflect.TypeFor[archivedAccount]()), func(b *kvo.ModelBuilder) { b.Prop(models.MustPropByCode(id)); b.Prop(models.MustPropByCode(2)) })
 	om := define("order", 3, "quantity", reflect.TypeFor[order]())
 	accounts := edb.DefineTable(schema, "accounts", am, func(b *edb.TableBuilder[uint64]) {
-		b.SetRecordStorage(edb.RecordStorage{Format: edb.Fast2})
+		b.SetStorageFormat(edb.Fast2)
 	}).TableDef()
 	archived := edb.DefineTable(schema, "archived_accounts", archivedModel, func(b *edb.TableBuilder[uint64]) {
-		b.SetRecordStorage(edb.RecordStorage{Format: edb.Fast2})
+		b.SetStorageFormat(edb.Fast2)
 	}).TableDef()
 	orders := edb.DefineTable(schema, "orders", om, func(b *edb.TableBuilder[uint64]) {
-		b.SetRecordStorage(edb.RecordStorage{Format: edb.Fast2})
+		b.SetStorageFormat(edb.Fast2)
 	}).TableDef()
 	ctxType := handleType("m", "Context")
 	pkg, err := evm.ModelPackage("m", models)

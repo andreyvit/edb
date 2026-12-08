@@ -14,7 +14,7 @@ import (
 // strings and primary keys can interleave, so the expected membership must
 // come from decoded values, not from another bounded scan.
 func TestIndexRangesAgainstValueOracle(t *testing.T) {
-	db, rows, _, group := typedTestTable[string](t, MessagePack)
+	db, rows, _, group := typedTestTable[string](t, MsgPack)
 	keys := []string{"a", "aa", "a\x00", "a\x00a", "b", "ba", "z", "\xff", "\xff\x00"}
 	groups := []string{"", "a", "a\x00", "a\x00a", "aa", "b", "\xff"}
 	db.Write(TxMetadata{}, func(tx *Tx) {
@@ -87,7 +87,7 @@ func TestIndexRangesAgainstValueOracle(t *testing.T) {
 func TestIndexComponentBoundaries(t *testing.T) {
 	type pair struct{ A, B string }
 	type row struct {
-		ID   uint64
+		ID   uint64 `msgpack:"-" kvo:"-"`
 		Pair pair
 	}
 	schema := new(Schema)
@@ -141,7 +141,7 @@ func TestIndexComponentBoundaries(t *testing.T) {
 }
 
 func TestIndexExactStringBoundaries(t *testing.T) {
-	db, rows, name, group := typedTestTable[string](t, MessagePack)
+	db, rows, name, group := typedTestTable[string](t, MsgPack)
 	db.Write(TxMetadata{}, func(tx *Tx) {
 		rows.Put(tx, &typedTestRow[string]{"a", "a", "a"})
 		rows.Put(tx, &typedTestRow[string]{"b", "a\x01", "aa"})

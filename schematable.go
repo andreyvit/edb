@@ -14,30 +14,29 @@ import (
 )
 
 type TableDef struct {
-	schema             *Schema
-	name               string
-	latestSchemaVer    uint64
-	pos                int // index in the declaring schema; Include never changes it
-	rowType            reflect.Type
-	rowTypePtr         reflect.Type
-	rowInfo            *structInfo
-	indices            []*IndexDef
-	indicesByName      map[string]*IndexDef
-	recordIndexer      func(kvo.Record, *IndexBuilder)
-	indexers           []*IndexDef
-	indexerPool        sync.Pool
-	keyEnc             *flatEncoding
-	keyType            reflect.Type
-	messagePackInserts bool
-	kvoModel           *kvo.Model
-	projection         *kvo.Projection
-	binding            *kvo.Binding
-	rowLayout          row2.Layout
-	valueEnc           encodingMethod
-	keyStringSep       string
-	zeroKey            []byte
-	migrator           func(tx *Tx, key []byte, edit *kvo.Editor, oldVer uint64)
-	suppressContent    bool
+	schema          *Schema
+	name            string
+	latestSchemaVer uint64
+	pos             int // index in the declaring schema; Include never changes it
+	rowType         reflect.Type
+	rowTypePtr      reflect.Type
+	rowInfo         *structInfo
+	indices         []*IndexDef
+	indicesByName   map[string]*IndexDef
+	recordIndexer   func(kvo.Record, *IndexBuilder)
+	indexers        []*IndexDef
+	indexerPool     sync.Pool
+	keyEnc          *flatEncoding
+	keyType         reflect.Type
+	storageFormat   StorageFormat
+	kvoModel        *kvo.Model
+	binding         *kvo.Binding
+	rowLayout       row2.Layout
+	valueEnc        StorageFormat
+	keyStringSep    string
+	zeroKey         []byte
+	migrator        func(tx *Tx, key []byte, edit *kvo.Editor, oldVer uint64)
+	suppressContent bool
 
 	TaggableImpl
 	nameHash uint64
@@ -51,6 +50,11 @@ func (tbl *TableDef) Name() string {
 // older versions until they are loaded, migrated, and saved.
 func (tbl *TableDef) SchemaVersion() uint64 {
 	return tbl.latestSchemaVer
+}
+
+// StorageFormat returns the storage format configured for new rows in this table.
+func (tbl *TableDef) StorageFormat() StorageFormat {
+	return tbl.storageFormat
 }
 
 func (tbl *TableDef) addIndex(idx *IndexDef) {

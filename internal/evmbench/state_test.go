@@ -197,19 +197,19 @@ func stateTable(mode, indexer string, model *kvo.Model) (*edb.Schema, *edb.Table
 	var idx *edb.IndexDef
 	table := edb.DefineTable[uint64](schema, "state", model, func(b *edb.TableBuilder[uint64]) {
 		idx = b.AddIndex[uint64]("balance", nil).IndexDef()
-		storage := edb.RecordStorage{Format: edb.Fast2}
-		if mode != "StructReflect" {
-			storage.Generated = &statrow.Static
-			storage.Mode = nativebind.StaticOnly
+		if strings.HasPrefix(mode, "MessagePack") {
+			b.SetStorageFormat(edb.MsgPack)
+		} else {
+			b.SetStorageFormat(edb.Fast2)
+			if mode != "StructReflect" {
+				b.UseGeneratedBindings(&statrow.Static, nativebind.StaticOnly)
+			}
 		}
 		switch indexer {
 		case "SetIndexer":
 			b.SetIndexer(func(_ uint64, r kvo.Record, ib *edb.IndexBuilder) {
 				ib.Add(idx, r.Child(row2.Step{Key: profileKey}).GetValue(balanceKey).AsUint())
 			})
-		}
-		if !strings.HasPrefix(mode, "MessagePack") {
-			b.SetRecordStorage(storage)
 		}
 	}).TableDef()
 	return schema, table, idx

@@ -6,7 +6,7 @@ import (
 )
 
 func TestTypedGetAllocations(t *testing.T) {
-	for _, format := range []StorageFormat{MessagePack, Fast2, Compact2} {
+	for _, format := range []StorageFormat{MsgPack, Fast2, Compact2} {
 		t.Run(format.String(), func(t *testing.T) {
 			t.Run("uint64", func(t *testing.T) { testTypedGetAllocations(t, format, ID(1000)) })
 			t.Run("string", func(t *testing.T) { testTypedGetAllocations(t, format, typedStringKey("alice")) })
@@ -33,7 +33,7 @@ func testTypedGetAllocations[Key any](t *testing.T, format StorageFormat, key Ke
 // retrieving each row, and joining by primary key. Both APIs do identical work;
 // using the same table for the second lookup isolates the access API overhead.
 func BenchmarkTypedJoinedScan(b *testing.B) {
-	for _, format := range []StorageFormat{MessagePack, Fast2, Compact2} {
+	for _, format := range []StorageFormat{MsgPack, Fast2, Compact2} {
 		for _, count := range []int{1, 1000} {
 			b.Run(fmt.Sprintf("%s/%d", format, count), func(b *testing.B) {
 				db, rows, _, byGroup := typedTestTable[ID](b, format)

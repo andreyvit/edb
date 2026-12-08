@@ -15,7 +15,7 @@ type replicationShardRow struct {
 
 func TestReplicationShard_stable_attribution_and_explicit_move(t *testing.T) {
 	sc := new(Schema)
-	tbl := DefineTable(sc, "rows", testTableModel[replicationShardRow](), func(*TableBuilder[uint64]) {}).TableDef()
+	tbl := DefineTable(sc, "rows", testTableModel[replicationShardRow](), func(b *TableBuilder[uint64]) { b.SetStorageFormat(MsgPack) }).TableDef()
 	sink := &replicationTestSink{}
 	opt := replicationCaptureOptions(sink)
 	var scratch [64]byte
@@ -167,7 +167,7 @@ func TestReplicationShard_global_membership_is_stable(t *testing.T) {
 	for _, tenants := range [][2]string{{"", "A"}, {"A", ""}} {
 		t.Run(tenants[0]+"-to-"+tenants[1], func(t *testing.T) {
 			sc := new(Schema)
-			DefineTable(sc, "rows", testTableModel[replicationShardRow](), func(*TableBuilder[uint64]) {}).TableDef()
+			DefineTable(sc, "rows", testTableModel[replicationShardRow](), func(b *TableBuilder[uint64]) { b.SetStorageFormat(MsgPack) }).TableDef()
 			sink := &replicationTestSink{}
 			opt := replicationCaptureOptions(sink)
 			opt.Capture.Shard = func(_ ReplicationObject, _ []byte, v ReplicationValue) ([]byte, error) {

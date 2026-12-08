@@ -13,7 +13,7 @@ import (
 )
 
 func TestRecordMigrationReadSaveAndReindex(t *testing.T) {
-	for _, format := range []StorageFormat{MessagePack, Fast2, Compact2} {
+	for _, format := range []StorageFormat{MsgPack, Fast2, Compact2} {
 		for _, changesData := range []bool{false, true} {
 			t.Run(format.String()+map[bool]string{false: "/version-only", true: "/data"}[changesData], func(t *testing.T) {
 				schema, table := changeRecordSchema(format)
@@ -50,7 +50,7 @@ func TestRecordMigrationReadSaveAndReindex(t *testing.T) {
 					if err != nil || meta.SchemaVer != 1 || r.GetValue(1).AsString() != want {
 						t.Fatal(meta, err)
 					}
-					if format == MessagePack && r.MessagePack() == nil {
+					if format == MsgPack && r.MessagePack() == nil {
 						t.Fatal("decoded MessagePack migration")
 					}
 
@@ -101,10 +101,14 @@ func TestRecordMigrationReadSaveAndReindex(t *testing.T) {
 func TestRecordMigrationProjectionPreservesUnmodeledFields(t *testing.T) {
 	s := kvo.NewSchema()
 	name := kvo.NewStringProp[string](s, 1, "name", kvo.TMachineString)
-	m := kvo.NewModel(s, kvo.NewEntityType(s, "projection"), func(b *kvo.ModelBuilder) { b.Prop(name) })
+	m := kvo.NewModel(s, kvo.NewEntityType(s, "projection"), func(b *kvo.ModelBuilder) {
+		b.Partial()
+		b.Prop(name)
+	})
 	schema := new(Schema)
 	m.RegisterNativeType(reflect.TypeFor[changeProjectedRow](), map[kvo.PropCode]string{1: "Name"})
 	table := DefineTable(schema, "projection", m, func(b *TableBuilder[uint64]) {
+		b.SetStorageFormat(MsgPack)
 		b.SetSchemaVersion(2)
 		b.AddMigrator(2, func(_ *Tx, key uint64, e *kvo.Editor) {
 			if key != 9 {
@@ -132,7 +136,7 @@ func TestRecordMigrationProjectionPreservesUnmodeledFields(t *testing.T) {
 }
 
 func TestRecordMigrationFailureRollsBackReindex(t *testing.T) {
-	for _, format := range []StorageFormat{MessagePack, Fast2, Compact2} {
+	for _, format := range []StorageFormat{MsgPack, Fast2, Compact2} {
 		t.Run(format.String(), func(t *testing.T) {
 			schema, table := changeRecordSchema(format)
 			var idx *IndexDef
@@ -200,10 +204,11 @@ func TestMessagePackAliasMigrationSaveAndReindex(t *testing.T) {
 			t.Run(name, func(t *testing.T) {
 				s := kvo.NewSchema()
 				prop := kvo.NewStringProp[string](s, 1, "name", kvo.TMachineString)
-				model := kvo.NewModel(s, kvo.NewEntityType(s, "alias", reflect.TypeFor[migrationAliasRow]()), func(b *kvo.ModelBuilder) { b.Prop(prop) })
+				model := kvo.NewModel(s, kvo.NewEntityType(s, "alias", reflect.TypeFor[migrationAliasRow]()), func(b *kvo.ModelBuilder) { b.Partial(); b.Prop(prop) })
 				schema := new(Schema)
 				var idx *IndexDef
 				table := DefineTable(schema, "alias", model, func(b *TableBuilder[uint64]) {
+					b.SetStorageFormat(MsgPack)
 					b.SetSchemaVersion(2)
 					idx = b.AddIndex[string]("name", nil).IndexDef()
 					b.SetIndexer(func(_ uint64, r kvo.Record, ib *IndexBuilder) { ib.Add(idx, r.Get(prop)) })
@@ -288,7 +293,7 @@ func TestMigratorRegistration(t *testing.T) {
 }
 
 func TestMigratorsRunInRegistrationOrder(t *testing.T) {
-	for _, format := range []StorageFormat{MessagePack, Fast2, Compact2} {
+	for _, format := range []StorageFormat{MsgPack, Fast2, Compact2} {
 		t.Run(format.String(), func(t *testing.T) {
 			schema, table := changeRecordSchema(format)
 			b := TableBuilder[string]{tbl: table}

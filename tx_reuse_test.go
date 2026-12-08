@@ -190,7 +190,8 @@ type txReuseGrowthRow struct {
 func TestTxReuseBuffersGrowthAndNoopWrites(t *testing.T) {
 	schema := &Schema{}
 	var index *IndexDef
-	DefineTable(schema, "growth", testIndexAccess[txReuseGrowthRow](indexEntries), func(b *TableBuilder[string]) {
+	DefineTable(schema, "growth", testPartialIndexAccess[txReuseGrowthRow](indexEntries), func(b *TableBuilder[string]) {
+		b.SetStorageFormat(MsgPack)
 		index = b.AddIndex[string]("entry", nil, IndexOptDeprecatedUnique).IndexDef()
 		b.SetIndexer(func(key string, row kvo.Record, ib *IndexBuilder) {
 			for entry := range row.Get(indexEntries).Iter() {
@@ -295,7 +296,8 @@ type txReuseEncodingRow struct {
 func TestTxReuseBuffersEncodingFailure(t *testing.T) {
 	schema := &Schema{}
 	var index *IndexDef
-	DefineTable(schema, "encoding", testIndexAccess[txReuseEncodingRow](), func(b *TableBuilder[int]) {
+	DefineTable(schema, "encoding", testPartialIndexAccess[txReuseEncodingRow](), func(b *TableBuilder[int]) {
+		b.SetStorageFormat(MsgPack)
 		index = b.AddIndex[int]("key", nil, IndexOptDeprecatedUnique).IndexDef()
 		b.SetIndexer(func(key int, _ kvo.Record, ib *IndexBuilder) {
 			ib.Add(index, key)

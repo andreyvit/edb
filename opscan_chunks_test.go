@@ -7,7 +7,7 @@ import (
 )
 
 func TestReadChunks(t *testing.T) {
-	for _, format := range []StorageFormat{MessagePack, Fast2, Compact2} {
+	for _, format := range []StorageFormat{MsgPack, Fast2, Compact2} {
 		t.Run(format.String(), func(t *testing.T) {
 			db, rows, _, group := typedTestTable[ID](t, format)
 			records := rows.Records()
@@ -264,7 +264,7 @@ func TestReadChunksSnapshotChangeAndInitialResume(t *testing.T) {
 }
 
 func TestChunkKeysNeverFetchRows(t *testing.T) {
-	db, rows, _, group := typedTestTable[AB](t, MessagePack)
+	db, rows, _, group := typedTestTable[AB](t, MsgPack)
 	db.Write(TxMetadata{}, func(tx *Tx) {
 		for _, key := range []AB{{1, 1}, {1, 2}, {2, 1}} {
 			rows.Put(tx, &typedTestRow[AB]{key, fmt.Sprint(key), "vip"})

@@ -36,9 +36,7 @@ func keyedRecordTable[T any](t testing.TB, format StorageFormat, storedKey bool)
 	var idx *IndexDef
 	tbl := DefineTable[uint64](sc, "rows", m, func(b *TableBuilder[uint64]) {
 		idx = b.AddIndex[string]("name", nil).IndexDef()
-		if format != MessagePack {
-			b.SetRecordStorage(RecordStorage{Format: format})
-		}
+		b.SetStorageFormat(format)
 		b.SetIndexer(func(_ uint64, r kvo.Record, ib *IndexBuilder) { ib.Add(idx, r.GetValue(1).AsString()) })
 	}).TableDef()
 	return setup(t, sc), tbl, idx, kvo.Bind(reflect.TypeFor[T](), m)
@@ -55,7 +53,7 @@ func requireRecordPanic(t *testing.T, f func()) {
 }
 
 func TestKeylessRecordPutAndDelete(t *testing.T) {
-	for _, format := range []StorageFormat{MessagePack, Fast2, Compact2} {
+	for _, format := range []StorageFormat{MsgPack, Fast2, Compact2} {
 		t.Run(format.String(), func(t *testing.T) {
 			db, tbl, idx, _ := keyedRecordTable[keylessRecordRow](t, format, false)
 			db.Write(TxMetadata{}, func(tx *Tx) {
@@ -99,7 +97,7 @@ func TestKeylessRecordPutAndDelete(t *testing.T) {
 }
 
 func TestStoredRecordPrimaryKey(t *testing.T) {
-	for _, format := range []StorageFormat{MessagePack, Fast2, Compact2} {
+	for _, format := range []StorageFormat{MsgPack, Fast2, Compact2} {
 		t.Run(format.String(), func(t *testing.T) {
 			db, tbl, _, binding := keyedRecordTable[storedKeyRecordRow](t, format, true)
 			db.Write(TxMetadata{}, func(tx *Tx) {
@@ -137,7 +135,7 @@ func TestStoredRecordPrimaryKey(t *testing.T) {
 }
 
 func TestNewStoredRecordPrimaryKey(t *testing.T) {
-	for _, format := range []StorageFormat{MessagePack, Fast2, Compact2} {
+	for _, format := range []StorageFormat{MsgPack, Fast2, Compact2} {
 		t.Run(format.String(), func(t *testing.T) {
 			db, table, _, _ := keyedRecordTable[storedKeyRecordRow](t, format, true)
 			db.Write(TxMetadata{}, func(tx *Tx) {
@@ -184,7 +182,7 @@ func TestNewStoredRecordGeneralKey(t *testing.T) {
 }
 
 func testNewStoredRecordGeneralKey[Key comparable](t *testing.T, key Key, keyType func(*kvo.Schema) kvo.AnyType) {
-	for _, format := range []StorageFormat{MessagePack, Fast2, Compact2} {
+	for _, format := range []StorageFormat{MsgPack, Fast2, Compact2} {
 		t.Run(format.String(), func(t *testing.T) {
 			s := kvo.NewSchema()
 			prop := kvo.NewProp(s, 1, "key", keyType(s), nil)
@@ -193,9 +191,7 @@ func testNewStoredRecordGeneralKey[Key comparable](t *testing.T, key Key, keyTyp
 			})
 			schema := new(Schema)
 			table := DefineTable(schema, "rows", model, func(b *TableBuilder[Key]) {
-				if format != MessagePack {
-					b.SetRecordStorage(RecordStorage{Format: format})
-				}
+				b.SetStorageFormat(format)
 			}).TableDef().Typed[Key]()
 			db := setup(t, schema)
 			db.Write(TxMetadata{}, func(tx *Tx) {
@@ -217,7 +213,7 @@ func testNewStoredRecordGeneralKey[Key comparable](t *testing.T, key Key, keyTyp
 }
 
 func TestPutRecordPreservesUnknownMessagePack(t *testing.T) {
-	db, tbl, _, binding := keyedRecordTable[keylessRecordRow](t, MessagePack, false)
+	db, tbl, _, binding := keyedRecordTable[keylessRecordRow](t, MsgPack, false)
 	raw, err := msgpack.TryEncode(nil, reflect.ValueOf(&keylessRecordRow{Name: "unknown"}))
 	if err != nil {
 		t.Fatal(err)

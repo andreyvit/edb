@@ -170,7 +170,8 @@ func reuseAliasOpen(t *testing.T) reuseAliasFixture {
 	t.Helper()
 	schema := &Schema{}
 	var index *IndexDef
-	table := DefineTable(schema, "reuse_alias", testIndexAccess[reuseAliasRow](indexName), func(b *TableBuilder[[]byte]) {
+	table := DefineTable(schema, "reuse_alias", testPartialIndexAccess[reuseAliasRow](indexName), func(b *TableBuilder[[]byte]) {
+		b.SetStorageFormat(MsgPack)
 		index = b.AddIndex[string]("name", nil, IndexOptDeprecatedUnique).IndexDef()
 		b.SetIndexer(func(key []byte, row kvo.Record, ib *IndexBuilder) {
 			ib.Add(index, row.Get(indexName))

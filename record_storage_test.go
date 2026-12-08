@@ -36,11 +36,11 @@ func TestNormalKVORollout(t *testing.T) {
 			b.Prop(s.MustPropByCode(3))
 		})
 		path := filepath.Join(t.TempDir(), "db")
-		open := func(storage RecordStorage) (*DB, *TableDef, *IndexDef) {
+		open := func(storageFormat StorageFormat) (*DB, *TableDef, *IndexDef) {
 			s := new(Schema)
 			var idx *IndexDef
 			table := DefineTable(s, "member", m, func(b *TableBuilder[uint64]) {
-				b.SetRecordStorage(storage)
+				b.SetStorageFormat(storageFormat)
 				idx = b.AddIndex[string]("name", nil, IndexOptDeprecatedUnique).IndexDef()
 				b.SetIndexer(func(key uint64, r kvo.Record, ib *IndexBuilder) { ib.Add(idx, string(r.GetValue(1).AsBytes())) })
 			}).TableDef()
@@ -50,20 +50,23 @@ func TestNormalKVORollout(t *testing.T) {
 			}
 			return db, table, idx
 		}
-		db, legacy, _ := open(RecordStorage{Format: format, MessagePackInserts: true})
+		db, legacy, _ := open(MsgPack)
 		db.Write(TxMetadata{}, func(tx *Tx) {
 			if _, err := tx.TryPutRecordChecked(legacy, uint64(7), kvo.Encoded(row2.Empty(layout)), ValueMeta{}); err != nil {
 				t.Fatal(err)
 			}
 			if tx.GetRecord(legacy, uint64(7)).MessagePack() == nil {
-				t.Fatal("insert ignored MessagePack storage policy")
+				t.Fatal("insert ignored MsgPack storage policy")
+			}
+			if ok, err := tx.TryUpgradeRecord(legacy, uint64(7)); ok || err == nil {
+				t.Fatal("upgrade succeeded on MsgPack table")
 			}
 			tx.DeleteByKey(legacy, uint64(7))
 		})
 		a := &boundMember{1, "original", map[uint64]uint64{1: 0, 2: 2, 3: 3}, -400}
 		db.Write(TxMetadata{}, func(tx *Tx) { Put(tx, a) })
 		db.Close()
-		db, tbl, idx := open(RecordStorage{Format: format})
+		db, tbl, idx := open(format)
 		db.Write(TxMetadata{}, func(tx *Tx) {
 			if r, _, err := tx.TryGetRecord(tbl, a.ID); err != nil || r.MessagePack() == nil {
 				t.Fatal(err)
@@ -139,7 +142,7 @@ func TestNormalKVORollout(t *testing.T) {
 			}
 		})
 		db.Close()
-		db, tbl, idx = open(RecordStorage{Format: format})
+		db, tbl, idx = open(format)
 		db.Read(TxMetadata{}, func(tx *Tx) {
 			c := ExactIndexScan[boundMember](tx, idx, "new")
 			if !c.Next() {
@@ -169,7 +172,9 @@ func TestLossyUpgradeLeavesLegacyRowIntact(t *testing.T) {
 		schema := new(Schema)
 		table := DefineTable(schema, "rows", model, func(b *TableBuilder[uint64]) {
 			if upgrade {
-				b.SetRecordStorage(RecordStorage{Format: Fast2})
+				b.SetStorageFormat(Fast2)
+			} else {
+				b.SetStorageFormat(MsgPack)
 			}
 		}).TableDef()
 		db, err := Open(path, schema, Options{IsTesting: true})
@@ -196,17 +201,22 @@ func TestLossyUpgradeLeavesLegacyRowIntact(t *testing.T) {
 	}
 }
 
-func TestRecordStorageRequiresCurrentFormat(t *testing.T) {
-	for _, format := range []StorageFormat{MessagePack, Fast1, 255} {
+func TestSetStorageFormatRejectsInvalid(t *testing.T) {
+	for _, format := range []StorageFormat{Fast1, JSON, 255} {
 		t.Run(format.String(), func(t *testing.T) {
-			defer func() {
-				if r := recover(); r != "RecordStorage requires Fast2 or Compact2; omit SetRecordStorage for MessagePack rows" {
-					t.Fatalf("unexpected configuration error: %v", r)
-				}
-			}()
-			DefineTable(new(Schema), "member", testTableModel[boundMember](), func(b *TableBuilder[uint64]) {
-				b.SetRecordStorage(RecordStorage{Format: format})
-			}).TableDef()
+			assertRegistrationPanic(t, "invalid storage format", func() {
+				DefineTable(new(Schema), "member", testTableModel[boundMember](), func(b *TableBuilder[uint64]) {
+					b.SetStorageFormat(format)
+				})
+			})
 		})
 	}
+	t.Run("duplicate", func(t *testing.T) {
+		assertRegistrationPanic(t, "SetStorageFormat already called", func() {
+			DefineTable(new(Schema), "member", testTableModel[boundMember](), func(b *TableBuilder[uint64]) {
+				b.SetStorageFormat(MsgPack)
+				b.SetStorageFormat(Fast2)
+			})
+		})
+	})
 }

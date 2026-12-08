@@ -44,7 +44,9 @@ var (
 			ib.Add(scanEdgesByCode, row.Get(indexCode))
 		})
 	}).TableDef()
-	scanEdgeCompoundTable = DefineTable(scanEdgeSchema, "scan_compound_edges", testTableModel[scanEdgeCompoundRow](), func(b *TableBuilder[scanEdgeCompoundKey]) {}).TableDef()
+	scanEdgeCompoundTable = DefineTable(scanEdgeSchema, "scan_compound_edges", testTableModel[scanEdgeCompoundRow](), func(b *TableBuilder[scanEdgeCompoundKey]) {
+		b.SetStorageFormat(MsgPack)
+	}).TableDef()
 )
 
 type scanEdgeIDCase struct {

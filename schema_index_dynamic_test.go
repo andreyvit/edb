@@ -8,7 +8,7 @@ import (
 )
 
 func TestDynamicIndexParity(t *testing.T) {
-	for _, format := range []StorageFormat{MessagePack, Fast2, Compact2} {
+	for _, format := range []StorageFormat{MsgPack, Fast2, Compact2} {
 		t.Run(format.String(), func(t *testing.T) {
 			t.Run("named primary key", func(t *testing.T) { testDynamicIndexParity(t, format, ID(1), ID(2), ID(3)) })
 			t.Run("composite primary key", func(t *testing.T) { testDynamicIndexParity(t, format, AB{1, 1}, AB{1, 2}, AB{2, 3}) })

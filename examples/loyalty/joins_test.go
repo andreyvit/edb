@@ -25,7 +25,7 @@ func Example_recordsAndCompositeKeys() {
 	schema := &edb.Schema{}
 	schema.Include(DBSchema)
 	statsTable := edb.DefineTable(schema, "daily_stats", model, func(b *edb.TableBuilder[StatsKey]) {
-		b.SetRecordStorage(edb.RecordStorage{Format: edb.Fast2})
+		b.SetStorageFormat(edb.Fast2)
 	}).TableDef()
 	statsRows := statsTable.Rows[DailyStats, StatsKey]()
 	stats := statsTable.Typed[StatsKey]()

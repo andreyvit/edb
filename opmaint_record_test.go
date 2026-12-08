@@ -13,12 +13,16 @@ func TestReindexMessagePackProjection(t *testing.T) {
 		t.Run(mode, func(t *testing.T) {
 			s := kvo.NewSchema()
 			name := kvo.NewStringProp[string](s, 1, "name", kvo.TMachineString)
-			model := kvo.NewModel(s, kvo.NewEntityType(s, "member"), func(b *kvo.ModelBuilder) { b.Prop(name) })
+			model := kvo.NewModel(s, kvo.NewEntityType(s, "member"), func(b *kvo.ModelBuilder) {
+				b.Partial()
+				b.Prop(name)
+			})
 			schema := new(Schema)
 			var idx *IndexDef
 			reindexing := false
 			model.RegisterNativeType(reflect.TypeFor[accessMember](), map[kvo.PropCode]string{1: "Name"})
 			tbl := DefineTable(schema, "members", model, func(b *TableBuilder[uint64]) {
+				b.SetStorageFormat(MsgPack)
 				idx = b.AddIndex[string]("name", nil).IndexDef()
 				b.SetIndexer(func(id uint64, r kvo.Record, ib *IndexBuilder) {
 					if id != 42 {

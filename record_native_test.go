@@ -25,15 +25,14 @@ func TestTableNativeSchema(t *testing.T) {
 		shared.fields[typ] = nativebind.BindFields(typ, g, nativebind.StaticOnly)
 		shared.types[typ] = values.NewType(typ.String(), values.Pointer)
 	}
-	for _, format := range []StorageFormat{MessagePack, Fast2, Compact2} {
+	for _, format := range []StorageFormat{MsgPack, Fast2, Compact2} {
 		t.Run(format.String(), func(t *testing.T) {
 			_, model := statrow.Model()
 			schema := new(Schema)
 			table := DefineTable[uint64](schema, "state", model, func(b *TableBuilder[uint64]) {
+				b.SetStorageFormat(format)
 				b.SetNativeSchema(shared)
-				if format != MessagePack {
-					b.SetRecordStorage(RecordStorage{Format: format, Generated: &statrow.Static, Mode: nativebind.StaticOnly})
-				}
+				b.UseGeneratedBindings(&statrow.Static, nativebind.StaticOnly)
 			}).TableDef()
 			db := setup(t, schema)
 			db.Write(TxMetadata{}, func(tx *Tx) { Put(tx, statrow.Sample(13)) })

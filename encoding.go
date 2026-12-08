@@ -8,16 +8,9 @@ import (
 	"github.com/andreyvit/evm/kvo/codec/msgpack"
 )
 
-type encodingMethod int
+const defaultValueEncoding = MsgPack
 
-const (
-	MsgPack encodingMethod = iota
-	JSON
-
-	defaultValueEncoding = MsgPack
-)
-
-func (enc encodingMethod) EncodeValue(buf []byte, objVal reflect.Value) []byte {
+func (enc StorageFormat) EncodeValue(buf []byte, objVal reflect.Value) []byte {
 	switch enc {
 	case MsgPack:
 		raw, err := msgpack.TryEncode(buf, objVal)
@@ -36,7 +29,7 @@ func (enc encodingMethod) EncodeValue(buf []byte, objVal reflect.Value) []byte {
 	}
 }
 
-func (enc encodingMethod) DecodeValue(buf []byte, objPtrVal reflect.Value) error {
+func (enc StorageFormat) DecodeValue(buf []byte, objPtrVal reflect.Value) error {
 	switch enc {
 	case MsgPack:
 		if err := msgpack.TryDecode(buf, objPtrVal); err != nil {

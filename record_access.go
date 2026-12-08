@@ -17,13 +17,7 @@ func (t *TableDef) validateRecordPrimaryKey() {
 	if p == nil {
 		return
 	}
-	index := 0
-	if t.projection != nil {
-		index = t.projection.NativeFieldIndex(p.Code())
-	} else {
-		index = t.binding.NativeFieldIndex(p.Code())
-	}
-	if index != 0 {
+	if t.binding.NativeFieldIndex(p.Code()) != 0 {
 		panic(fmt.Sprintf("%s: declared primary key must bind the table key field", t.name))
 	}
 	tag := t.rowType.Field(0).Tag.Get("msgpack")
@@ -241,30 +235,18 @@ func (t *TableDef) migrateOldRecord(tx *Tx, key []byte, r kvo.Record, version ui
 }
 
 func (t *TableDef) directMessagePack() bool {
-	if t.projection != nil {
-		return t.projection.DirectMessagePack()
-	}
 	return t.binding != nil && t.binding.DirectMessagePack()
 }
 func (t *TableDef) encodedRecord(v row2.View) kvo.Record {
-	if t.binding == nil {
+	if !t.hasCompleteBinding() {
 		return kvo.Encoded(v)
 	}
 	return t.binding.Encoded(v)
 }
 func (t *TableDef) messagePackRecord(raw []byte) kvo.Record {
-	var r kvo.Record
-	if t.projection != nil {
-		r = t.projection.MessagePack(raw)
-	} else {
-		r = t.binding.MessagePack(raw)
-	}
-	return r
+	return t.binding.MessagePack(raw)
 }
 func (t *TableDef) nativeRecord(row reflect.Value) kvo.Record {
-	if t.projection != nil {
-		return t.projection.Record(row)
-	}
 	return t.binding.Record(row)
 }
 
@@ -280,13 +262,7 @@ func (t *TableDef) recordKey(r kvo.Record) reflect.Value {
 		panic(fmt.Sprintf("%s: record is missing its primary key", t.name))
 	}
 	v := reflect.New(t.keyType).Elem()
-	var err error
-	if t.binding != nil {
-		err = t.binding.TryDecodeProperty(v, r, p.Code())
-	} else {
-		err = t.projection.TryDecodeProperty(v, r, p.Code())
-	}
-	if err != nil {
+	if err := t.binding.TryDecodeProperty(v, r, p.Code()); err != nil {
 		panic(err)
 	}
 	return v
@@ -345,14 +321,14 @@ func (tx *Tx) putRecord(t *TableDef, key any, row kvo.Record, expected *ValueMet
 	if stored != nil && old.SchemaVer > t.latestSchemaVer {
 		return meta, meta, ErrRecordSchemaVersion
 	}
-	fast := old.Flags == vfKVO || stored == nil && t.storesPacked() && !t.messagePackInserts
+	fast := old.Flags == vfKVO || stored == nil && t.writesPacked()
 	if fast {
 		if !t.storesPacked() {
 			return meta, meta, ErrNoRecordBinding
 		}
 		var payload row2.View
 		if raw := row.MessagePack(); raw != nil {
-			if t.binding == nil {
+			if !t.hasCompleteBinding() {
 				return meta, meta, errPackedRecordRequired
 			}
 			// Crossing codecs must not silently discard unmodeled legacy data.
@@ -399,7 +375,7 @@ func (tx *Tx) putRecord(t *TableDef, key any, row kvo.Record, expected *ValueMet
 	if payload == nil {
 		native = reflect.ValueOf(row.Native())
 		if !native.IsValid() {
-			if t.binding == nil {
+			if !t.hasCompleteBinding() {
 				return meta, meta, errors.New("MessagePack replacement requires a complete native row or MessagePack record")
 			}
 			native = t.NewRowVal()
@@ -500,7 +476,7 @@ func (tx *Tx) TryNewRecordEdit(tArg AnyTable, key any) (*RecordEdit, error) {
 		return nil, errors.New("record already exists")
 	}
 	edit := &RecordEdit{tx: tx, table: t, key: k}
-	if t.storesPacked() && !t.messagePackInserts {
+	if t.writesPacked() {
 		edit.editor = kvo.Encoded(row2.Empty(t.rowLayout)).WithModel(t.kvoModel).Edit()
 	} else if t.directMessagePack() {
 		// New records use the same encoded editor as existing MessagePack

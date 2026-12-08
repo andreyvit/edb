@@ -121,14 +121,14 @@ func (tx *Tx) putVal(tbl *TableDef, keyVal, rowVal reflect.Value, edited []byte)
 	valueRaw := reserveValueHeader(valueBuf.data)
 	dataOff := len(valueRaw)
 	flags := vfDefault
-	if old.Flags == vfKVO || oldValueRaw == nil && tbl.storesPacked() && !tbl.messagePackInserts {
+	if old.Flags == vfKVO || oldValueRaw == nil && tbl.writesPacked() {
 		flags = vfKVO
 	}
 	switch {
 	case edited != nil:
 		valueRaw = append(valueRaw, edited...)
 	case flags == vfKVO:
-		if tbl.binding == nil {
+		if !tbl.hasCompleteBinding() {
 			panic(ErrNoRecordBinding)
 		}
 		layout := tbl.rowLayout

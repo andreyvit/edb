@@ -25,13 +25,11 @@ func TestRecordRetentionAfterPageReuseAndClose(t *testing.T) {
 	name := kvo.NewStringProp[string](s, 1, "name", kvo.TMachineString)
 	tags := kvo.NewListProp(s, 2, "tags", kvo.ListOf(kvo.TMachineString), values.StringCodec[string]())
 	m := kvo.NewModel(s, kvo.NewEntityType(s, "retention", reflect.TypeFor[retentionRow]()), func(b *kvo.ModelBuilder) { b.Prop(name); b.Prop(tags) })
-	for _, format := range []StorageFormat{MessagePack, Fast2, Compact2} {
+	for _, format := range []StorageFormat{MsgPack, Fast2, Compact2} {
 		t.Run(format.String(), func(t *testing.T) {
 			schema := new(Schema)
 			tbl := DefineTable(schema, "rows", m, func(b *TableBuilder[string]) {
-				if format != MessagePack {
-					b.SetRecordStorage(RecordStorage{Format: format})
-				}
+				b.SetStorageFormat(format)
 			}).TableDef()
 			db := setup(t, schema)
 			db.reuseTxBuffers = true

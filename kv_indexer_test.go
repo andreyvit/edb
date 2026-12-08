@@ -35,7 +35,12 @@ func TestPerIndexMixedRows(t *testing.T) {
 					yield(r.Child(row2.Step{Key: 9}).GetValue(5).AsUint())
 				}, IndexInitialFillModeBlocking).IndexDef()
 			}
-			b.SetRecordStorage(RecordStorage{Generated: &codec, Format: Fast2, MessagePackInserts: legacy})
+			b.UseGeneratedBindings(&codec, 0)
+			if legacy {
+				b.SetStorageFormat(MsgPack)
+			} else {
+				b.SetStorageFormat(Fast2)
+			}
 		}).TableDef()
 		db, err := Open(path, schema, Options{IsTesting: true})
 		if err != nil {
@@ -109,7 +114,7 @@ func TestPerIndexRefusesLayoutDependentUpgrade(t *testing.T) {
 	_, m := statrow.Model()
 	schema := new(Schema)
 	table := DefineTable[uint64](schema, "accounts", m, func(b *TableBuilder[uint64]) {
-		b.SetRecordStorage(RecordStorage{Format: Compact2, MessagePackInserts: true})
+		b.SetStorageFormat(Compact2)
 		b.AddIndex[uint64]("has_profile", func(_ *Tx, _ values.Value, r kvo.Record, yield func(uint64)) {
 			if r.Has(9) {
 				yield(1)
@@ -118,7 +123,9 @@ func TestPerIndexRefusesLayoutDependentUpgrade(t *testing.T) {
 	}).TableDef()
 	db := setup(t, schema)
 	db.Write(TxMetadata{}, func(tx *Tx) {
+		table.storageFormat = MsgPack
 		Put(tx, &statrow.State{Key: 1})
+		table.storageFormat = Compact2
 		old := GetMeta[statrow.State](tx, uint64(1))
 		if ok, err := tx.TryUpgradeRecord(table, uint64(1)); ok || err == nil {
 			t.Fatal("converted a row whose index would change")
@@ -132,14 +139,26 @@ func TestPerIndexRefusesLayoutDependentUpgrade(t *testing.T) {
 
 func TestSetIndexerDeclaration(t *testing.T) {
 	type builder = TableBuilder[uint64]
-	model := testIndexAccess[statrow.State]()
-	record := func(b *builder) { b.SetIndexer(func(uint64, kvo.Record, *IndexBuilder) {}) }
+	model := testPartialIndexAccess[statrow.State]()
+	record := func(b *builder) {
+		b.SetStorageFormat(MsgPack)
+		b.SetIndexer(func(uint64, kvo.Record, *IndexBuilder) {})
+	}
 	DefineTable(new(Schema), "valid", model, record).TableDef()
 	for _, configure := range []func(*builder){
-		func(b *builder) { record(b); record(b) },
-		func(b *builder) { b.SetIndexer(nil) },
+		func(b *builder) {
+			b.SetStorageFormat(MsgPack)
+			b.SetIndexer(func(uint64, kvo.Record, *IndexBuilder) {})
+			b.SetIndexer(func(uint64, kvo.Record, *IndexBuilder) {})
+		},
+		func(b *builder) {
+			b.SetStorageFormat(MsgPack)
+			b.SetIndexer(nil)
+		},
 	} {
 		assertPanics(t, func() { DefineTable(new(Schema), "accounts", model, configure).TableDef() })
 	}
-	assertPanics(t, func() { DefineTable(new(Schema), "accounts", nil, record).TableDef() })
+	DefineTable(new(Schema), "accounts", nil, func(b *builder) {
+		b.SetIndexer(func(uint64, kvo.Record, *IndexBuilder) {})
+	})
 }

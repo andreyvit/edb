@@ -24,7 +24,8 @@ type corruptValueWrongPayload struct {
 var (
 	corruptValueSchema  = &Schema{}
 	corruptValuesByCode *IndexDef
-	corruptValuesTable  = DefineTable(corruptValueSchema, "corrupt_values", testIndexAccess[corruptValueRow](indexCode), func(b *TableBuilder[ID]) {
+	corruptValuesTable  = DefineTable(corruptValueSchema, "corrupt_values", testPartialIndexAccess[corruptValueRow](indexCode), func(b *TableBuilder[ID]) {
+		b.SetStorageFormat(MsgPack)
 		corruptValuesByCode = b.AddIndex[string]("code", nil).IndexDef()
 		b.SetIndexer(func(key ID, row kvo.Record, ib *IndexBuilder) {
 			ib.Add(corruptValuesByCode, row.Get(indexCode))

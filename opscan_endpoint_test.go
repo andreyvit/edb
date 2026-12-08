@@ -71,7 +71,7 @@ func TestIndexPrimaryKeyEndpointsWithEmbeddedFooter(t *testing.T) {
 }
 
 func TestEqualVariableIndexRangePaginationWork(t *testing.T) {
-	db, rows, _, idx := typedTestTable[ID](t, MessagePack)
+	db, rows, _, idx := typedTestTable[ID](t, MsgPack)
 	db.Write(TxMetadata{}, func(tx *Tx) {
 		for id := ID(1); id <= 1000; id++ {
 			rows.Put(tx, &typedTestRow[ID]{id, fmt.Sprint(id), "b"})
@@ -130,7 +130,7 @@ func TestEqualVariableIndexRangePaginationWork(t *testing.T) {
 }
 
 func TestVariablePrimaryKeyEndpointSeekWork(t *testing.T) {
-	db, rows, _, idx := typedTestTable[string](t, MessagePack)
+	db, rows, _, idx := typedTestTable[string](t, MsgPack)
 	db.Write(TxMetadata{}, func(tx *Tx) {
 		for id := 1; id <= 1000; id++ {
 			key := fmt.Sprintf("%08d", id)
@@ -186,7 +186,7 @@ func TestVariablePrimaryKeyEndpointSeekWork(t *testing.T) {
 }
 
 func TestVariablePrimaryKeyUpperEnvelopeDoesNotVisitSuccessorPrefix(t *testing.T) {
-	db, rows, _, idx := typedTestTable[string](t, MessagePack)
+	db, rows, _, idx := typedTestTable[string](t, MsgPack)
 	db.Write(TxMetadata{}, func(tx *Tx) {
 		rows.Put(tx, &typedTestRow[string]{"a", "wanted", "b"})
 		for i := range 1000 {
@@ -267,7 +267,7 @@ func TestFixedWidthReverseExclusiveRangeWork(t *testing.T) {
 }
 
 func TestStorageSeekBeforeAndResume(t *testing.T) {
-	db, rows, _, _ := typedTestTable[ID](t, MessagePack)
+	db, rows, _, _ := typedTestTable[ID](t, MsgPack)
 	db.Read(TxMetadata{}, func(tx *Tx) {
 		c := tx.TableScan(rows.Table(), FullScan()).dcur
 		if key, _ := c.SeekBefore(rows.Table().EncodeKey(ID(3))); key != nil {
@@ -360,7 +360,7 @@ func TestVariableIndexRangeBookmarkWork(t *testing.T) {
 	for _, reverse := range []bool{false, true} {
 		for _, move := range []bool{false, true} {
 			t.Run(fmt.Sprintf("reverse=%v/move=%v", reverse, move), func(t *testing.T) {
-				db, rows, _, idx := typedTestTable[string](t, MessagePack)
+				db, rows, _, idx := typedTestTable[string](t, MsgPack)
 				db.Write(TxMetadata{}, func(tx *Tx) {
 					for id := 1; id <= 1000; id++ {
 						key := fmt.Sprintf("%08d", id)

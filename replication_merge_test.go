@@ -11,7 +11,7 @@ import (
 )
 
 func TestReplicationMergedMigrationPolicy_covers_native_records_and_reindex(t *testing.T) {
-	for _, format := range []StorageFormat{MessagePack, Fast2, Compact2} {
+	for _, format := range []StorageFormat{MsgPack, Fast2, Compact2} {
 		for _, snapshot := range []bool{false, true} {
 			mode := "apply"
 			if snapshot {

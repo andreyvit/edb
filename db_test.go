@@ -56,7 +56,8 @@ var (
 	}).TableDef()
 	usersByEmail *IndexDef
 	usersByName  *IndexDef
-	widgetsTable = DefineTable(basicSchema, "Widgets", testIndexAccess[Widget](indexName), func(b *TableBuilder[AB]) {
+	widgetsTable = DefineTable(basicSchema, "Widgets", testPartialIndexAccess[Widget](indexName), func(b *TableBuilder[AB]) {
+		b.SetStorageFormat(MsgPack)
 		widgetsByCD = b.AddIndex[CD]("by_CD", func(_ *Tx, pk values.Value, row kvo.Record, yield func(CD)) {
 			key := IndexPrimaryKey[AB](pk)
 			yield(CD{len(row.Get(indexName)), key.B})
@@ -67,8 +68,10 @@ var (
 	}).TableDef()
 	widgetsByCD *IndexDef
 	widgetsByAB *IndexDef
-	booTable    = DefineTable(basicSchema, "posts", testTableModel[Post](), func(b *TableBuilder[string]) {}).TableDef()
-	kubets      = DefineKVTable(basicSchema, "kubets", nil, nil, nil)
+	booTable    = DefineTable(basicSchema, "posts", testTableModel[Post](), func(b *TableBuilder[string]) {
+		b.SetStorageFormat(MsgPack)
+	}).TableDef()
+	kubets = DefineKVTable(basicSchema, "kubets", nil, nil, nil)
 )
 
 func init() {

@@ -137,7 +137,7 @@ func TestRowMigrationPolicy_without_replication(t *testing.T) {
 		t.Run(writes.String(), func(t *testing.T) {
 			path := filepath.Join(t.TempDir(), "db")
 			old := new(Schema)
-			oldTable := DefineTable(old, "users", testTableModel[User](), func(b *TableBuilder[ID]) {}).TableDef()
+			oldTable := DefineTable(old, "users", testTableModel[User](), func(b *TableBuilder[ID]) { b.SetStorageFormat(MsgPack) }).TableDef()
 			db, err := Open(path, old, Options{IsTesting: true})
 			if err != nil {
 				t.Fatal(err)
@@ -151,7 +151,8 @@ func TestRowMigrationPolicy_without_replication(t *testing.T) {
 			db.Close()
 			sc := new(Schema)
 			var idx *IndexDef
-			tbl := DefineTable(sc, "users", testIndexAccess[User](indexName), func(b *TableBuilder[ID]) {
+			tbl := DefineTable(sc, "users", testPartialIndexAccess[User](indexName), func(b *TableBuilder[ID]) {
+				b.SetStorageFormat(MsgPack)
 				b.SetSchemaVersion(2)
 				idx = b.AddIndex[string]("name", nil, IndexInitialFillModeBlocking).IndexDef()
 
@@ -182,12 +183,13 @@ func TestRowMigrationPolicy_without_replication(t *testing.T) {
 func TestReplicationApply_never_migrates_with_permissive_local_policy(t *testing.T) {
 	sink := &replicationTestSink{}
 	old := new(Schema)
-	DefineTable(old, "users", testTableModel[User](), func(b *TableBuilder[ID]) {}).TableDef()
+	DefineTable(old, "users", testTableModel[User](), func(b *TableBuilder[ID]) { b.SetStorageFormat(MsgPack) }).TableDef()
 	source := openReplicationTest(t, old, replicationCaptureOptions(sink))
 	source.Write(TxMetadata{}, func(tx *Tx) { Put(tx, &User{ID: 1, Name: "original"}) })
 	sc := new(Schema)
 	var idx *IndexDef
-	tbl := DefineTable(sc, "users", testIndexAccess[User](indexName), func(b *TableBuilder[ID]) {
+	tbl := DefineTable(sc, "users", testPartialIndexAccess[User](indexName), func(b *TableBuilder[ID]) {
+		b.SetStorageFormat(MsgPack)
 		b.SetSchemaVersion(2)
 		idx = b.AddIndex[string]("name", nil).IndexDef()
 

@@ -11,7 +11,7 @@ import (
 func TestReplicationApply_hash_lookup_checks_identity_and_kind(t *testing.T) {
 	makeSchema := func() (*Schema, *TableDef, *KVTable, *KVMap, *SKey[string]) {
 		sc := new(Schema)
-		tbl := DefineTable(sc, "users", testTableModel[User](), func(*TableBuilder[ID]) {}).TableDef()
+		tbl := DefineTable(sc, "users", testTableModel[User](), func(b *TableBuilder[ID]) { b.SetStorageFormat(MsgPack) }).TableDef()
 		raw := DefineRawTable(sc, "raw", nil)
 		mp := AddKVMap(sc, "settings")
 		return sc, tbl, raw, mp, AddSingletonKey[string](mp, "key")
@@ -81,7 +81,7 @@ func TestReplicationOpen_preserves_disabled_panic_and_enabled_error(t *testing.T
 		}
 		t.Run(name, func(t *testing.T) {
 			sc := new(Schema)
-			tbl := DefineTable(sc, "users", testTableModel[User](), func(*TableBuilder[ID]) {}).TableDef()
+			tbl := DefineTable(sc, "users", testTableModel[User](), func(b *TableBuilder[ID]) { b.SetStorageFormat(MsgPack) }).TableDef()
 			bdb, err := bbolt.Open(filepath.Join(t.TempDir(), "db"), 0600, nil)
 			if err != nil {
 				t.Fatal(err)

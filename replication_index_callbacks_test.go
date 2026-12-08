@@ -11,16 +11,14 @@ import (
 )
 
 func TestReplicationApply_main_index_callbacks_are_local_and_atomic(t *testing.T) {
-	for _, format := range []StorageFormat{MessagePack, Fast2, Compact2} {
+	for _, format := range []StorageFormat{MsgPack, Fast2, Compact2} {
 		t.Run(format.String(), func(t *testing.T) {
 			fail := false
 			makeSchema := func(local bool) (*Schema, *TableDef, *IndexDef, *IndexDef) {
 				sc := new(Schema)
 				var name, email *IndexDef
 				table := DefineTable(sc, "users", testIndexAccess[User](indexName, indexEmail), func(b *TableBuilder[ID]) {
-					if format != MessagePack {
-						b.SetRecordStorage(RecordStorage{Format: format})
-					}
+					b.SetStorageFormat(format)
 					if local {
 						email = b.AddIndex[string]("email", func(tx *Tx, pk values.Value, r kvo.Record, yield func(string)) {
 							if IndexPrimaryKey[ID](pk) != 1 || !tx.rawWrites {

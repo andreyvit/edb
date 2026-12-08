@@ -30,11 +30,15 @@ func TestMessagePackRecordKeepsUnexposedBytes(t *testing.T) {
 	models := kvo.NewSchema()
 	entity := kvo.NewEntityType(models, "member")
 	kvo.NewProp(models, 1, "name", kvo.TMachineString, nil)
-	model := kvo.NewModel(models, entity, func(b *kvo.ModelBuilder) { b.Prop(models.MustPropByCode(1)) })
+	model := kvo.NewModel(models, entity, func(b *kvo.ModelBuilder) {
+		b.Partial()
+		b.Prop(models.MustPropByCode(1))
+	})
 	schema := new(Schema)
 	var idx *IndexDef
 	model.RegisterNativeType(reflect.TypeFor[messagePackMember](), map[kvo.PropCode]string{1: "Name"})
 	table := DefineTable[uint64](schema, "member", model, func(b *TableBuilder[uint64]) {
+		b.SetStorageFormat(MsgPack)
 		idx = b.AddIndex[string]("name", nil, IndexOptDeprecatedUnique).IndexDef()
 		b.SetIndexer(func(_ uint64, r kvo.Record, ib *IndexBuilder) {
 			ib.Add(idx, string(r.GetValue(1).AsBytes()))

@@ -29,7 +29,11 @@ func TestRecordIndexAndCursorEdits(t *testing.T) {
 			b.Add(i, r.GetValue(1).AsUint())
 		}
 		tbl := DefineTable(sc, "rows", m, func(b *TableBuilder[uint64]) {
-			b.SetRecordStorage(RecordStorage{Format: Fast2, MessagePackInserts: legacy})
+			if legacy {
+				b.SetStorageFormat(MsgPack)
+			} else {
+				b.SetStorageFormat(Fast2)
+			}
 			i = b.AddIndex[uint64]("rank", nil).IndexDef()
 			b.SetIndexer(index)
 		}).TableDef()

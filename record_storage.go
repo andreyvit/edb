@@ -9,46 +9,21 @@ import (
 
 	"github.com/andreyvit/evm/kvo"
 	"github.com/andreyvit/evm/kvo/codec/row2"
-	"github.com/andreyvit/evm/nativebind"
 )
-
-// RecordStorage selects Fast2 or Compact2 for new keys. Format must be explicit.
-// Existing keys keep their envelope version until UpgradeRecord converts them in a
-// write transaction.
-type RecordStorage struct {
-	// MessagePackInserts deploys the dual reader before enabling KVO on new keys.
-	MessagePackInserts bool
-	Format             StorageFormat
-	Mode               nativebind.Mode
-	Generated          *kvo.Generated
-}
 
 var ErrNoRecordBinding = errors.New("table has no record binding")
 var errPackedRecordRequired = errors.New("record is not Fast2 or Compact2")
 var ErrRecordSchemaVersion = errors.New("row needs a schema migration before record access")
 
-func (b *TableBuilder[Key]) SetRecordStorage(storage RecordStorage) {
-	if storage.Format != Fast2 && storage.Format != Compact2 {
-		panic("RecordStorage requires Fast2 or Compact2; omit SetRecordStorage for MessagePack rows")
-	}
-	t := b.tbl
-	if t.projection != nil || t.binding != nil {
-		panic("choose one record storage configuration")
-	}
-	if t.kvoModel == nil {
-		panic("SetRecordStorage requires a table model")
-	}
-	t.binding = kvo.Bind(t.rowType, t.kvoModel)
-	t.binding = t.binding.WithGenerated(storage.Generated, storage.Mode)
-	t.rowLayout = packedLayout(storage.Format)
-	t.messagePackInserts = storage.MessagePackInserts
-}
-
 // Model returns the table's logical model.
 func (t *TableDef) Model() *kvo.Model { return t.kvoModel }
 
-func (t *TableDef) supportsRecords() bool { return t.rowType == nil || t.kvoModel != nil }
-func (t *TableDef) storesPacked() bool    { return t.rowType == nil || t.binding != nil }
+func (t *TableDef) supportsRecords() bool    { return t.rowType == nil || t.kvoModel != nil }
+func (t *TableDef) hasCompleteBinding() bool { return t.binding != nil && !t.binding.IsPartial() }
+func (t *TableDef) storesPacked() bool       { return t.rowType == nil || t.hasCompleteBinding() }
+func (t *TableDef) writesPacked() bool {
+	return t.storageFormat == Compact2 || t.storageFormat == Fast2
+}
 func (t *TableDef) primaryKeyProp() kvo.PropImpl {
 	if t.kvoModel == nil {
 		return nil
@@ -56,7 +31,7 @@ func (t *TableDef) primaryKeyProp() kvo.PropImpl {
 	return t.kvoModel.PrimaryKey()
 }
 func (t *TableDef) validatePacked(raw []byte) error {
-	if t.binding != nil {
+	if t.hasCompleteBinding() {
 		return t.binding.TryValidate(raw)
 	}
 	if t.rowType != nil {
@@ -115,7 +90,7 @@ func (tx *Tx) storePackedRecord(t *TableDef, key any, row, current row2.View, me
 	}
 	keyVal := t.ensureCorrectKeyType(reflect.ValueOf(key))
 	var native reflect.Value
-	if t.binding != nil && tx.isVerboseLoggingEnabled() {
+	if t.hasCompleteBinding() && tx.isVerboseLoggingEnabled() {
 		native = t.NewRowVal()
 		if err := t.binding.TryDecode(row.Raw(), native.Elem()); err != nil {
 			return meta, err
@@ -147,8 +122,11 @@ func (tx *Tx) TryUpgradeRecord(tArg AnyTable, key any) (bool, error) {
 	if !tx.IsWritable() {
 		return false, errors.New("record upgrade requires a write transaction")
 	}
-	if t.binding == nil {
+	if !t.hasCompleteBinding() {
 		return false, ErrNoRecordBinding
+	}
+	if !t.writesPacked() {
+		return false, fmt.Errorf("table %s uses %s storage; set Fast2 or Compact2 to upgrade records", t.name, t.storageFormat)
 	}
 	bucket := t.dataBucketIn(tx)
 	k := t.EncodeKey(key)

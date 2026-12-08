@@ -85,7 +85,8 @@ func legacyUsersDB(t testing.TB) string {
 	path := filepath.Join(t.TempDir(), "users.db")
 	var emailIdx *IndexDef
 	schema := &Schema{}
-	DefineTable(schema, "Users", testIndexAccess[User](indexEmail), func(b *TableBuilder[ID]) {
+	DefineTable(schema, "Users", testPartialIndexAccess[User](indexEmail), func(b *TableBuilder[ID]) {
+		b.SetStorageFormat(MsgPack)
 		emailIdx = b.AddIndex[string]("Email", nil, IndexOptDeprecatedUnique).IndexDef()
 		b.SetIndexer(func(key ID, row kvo.Record, ib *IndexBuilder) {
 			ib.Add(emailIdx, row.Get(indexEmail))

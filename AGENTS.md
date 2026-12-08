@@ -44,7 +44,7 @@ Go commands with `env GOCACHE="$PWD/.gocache"`.
   `storage_bolt.go` and `storage_mem.go` implement them.
 - `schema*.go` defines registration; `op*.go` implements operations.
 - Keys use `enctuple.go`; `encvalue.go` and `encoding.go` handle row envelopes.
-  Ordinary rows default to MessagePack; explicit storage selects Fast2/Compact2.
+  Tables default to Compact2; `SetStorageFormat` selects Fast2 or MsgPack (required for partial models).
 - Table buckets: `tablename/data`, `tablename/i_<indexname>`.
 - KV buckets: `kvtname/`, `kvtname_i_<indexname>/`.
 - `DB.Bolt()` and `Tx.BoltTx()` expose bbolt; both return nil for memory storage.

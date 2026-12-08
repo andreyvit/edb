@@ -184,7 +184,7 @@ type SKey[T any] struct {
 	_        [0]*T // Preserve type identity without storing a value.
 	mp       *KVMap
 	keyBytes []byte
-	valueEnc encodingMethod
+	valueEnc StorageFormat
 }
 
 func (sk *SKey[T]) String() string {

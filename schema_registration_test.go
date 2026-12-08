@@ -23,28 +23,28 @@ func TestDefineTableKeyType(t *testing.T) {
 		want   reflect.Type
 	}{
 		{"scalar", func(s *Schema, called *bool) *TableDef {
-			return DefineTable(s, "rows", testTableModel[row](), func(*TableBuilder[uint64]) { *called = true }).TableDef()
+			return DefineTable(s, "rows", testTableModel[row](), func(b *TableBuilder[uint64]) { b.SetStorageFormat(MsgPack); *called = true }).TableDef()
 		}, reflect.TypeFor[uint64]()},
 		{"named", func(s *Schema, called *bool) *TableDef {
-			return DefineTable(s, "rows", testTableModel[namedRow](), func(*TableBuilder[ID]) { *called = true }).TableDef()
+			return DefineTable(s, "rows", testTableModel[namedRow](), func(b *TableBuilder[ID]) { b.SetStorageFormat(MsgPack); *called = true }).TableDef()
 		}, reflect.TypeFor[ID]()},
 		{"alias", func(s *Schema, called *bool) *TableDef {
-			return DefineTable(s, "rows", testTableModel[namedRow](), func(*TableBuilder[alias]) { *called = true }).TableDef()
+			return DefineTable(s, "rows", testTableModel[namedRow](), func(b *TableBuilder[alias]) { b.SetStorageFormat(MsgPack); *called = true }).TableDef()
 		}, reflect.TypeFor[ID]()},
 		{"compound", func(s *Schema, called *bool) *TableDef {
-			return DefineTable(s, "rows", testTableModel[compoundRow](), func(*TableBuilder[AB]) { *called = true }).TableDef()
+			return DefineTable(s, "rows", testTableModel[compoundRow](), func(b *TableBuilder[AB]) { b.SetStorageFormat(MsgPack); *called = true }).TableDef()
 		}, reflect.TypeFor[AB]()},
 		{"wrong kind", func(s *Schema, called *bool) *TableDef {
-			return DefineTable(s, "rows", testTableModel[row](), func(*TableBuilder[string]) { *called = true }).TableDef()
+			return DefineTable(s, "rows", testTableModel[row](), func(b *TableBuilder[string]) { b.SetStorageFormat(MsgPack); *called = true }).TableDef()
 		}, nil},
 		{"underlying type", func(s *Schema, called *bool) *TableDef {
-			return DefineTable(s, "rows", testTableModel[namedRow](), func(*TableBuilder[uint64]) { *called = true }).TableDef()
+			return DefineTable(s, "rows", testTableModel[namedRow](), func(b *TableBuilder[uint64]) { b.SetStorageFormat(MsgPack); *called = true }).TableDef()
 		}, nil},
 		{"different named type", func(s *Schema, called *bool) *TableDef {
-			return DefineTable(s, "rows", testTableModel[namedRow](), func(*TableBuilder[otherID]) { *called = true }).TableDef()
+			return DefineTable(s, "rows", testTableModel[namedRow](), func(b *TableBuilder[otherID]) { b.SetStorageFormat(MsgPack); *called = true }).TableDef()
 		}, nil},
 		{"different compound type", func(s *Schema, called *bool) *TableDef {
-			return DefineTable(s, "rows", testTableModel[compoundRow](), func(*TableBuilder[CD]) { *called = true }).TableDef()
+			return DefineTable(s, "rows", testTableModel[compoundRow](), func(b *TableBuilder[CD]) { b.SetStorageFormat(MsgPack); *called = true }).TableDef()
 		}, nil},
 	}
 	for _, tt := range tests {
@@ -82,6 +82,7 @@ func TestDuplicateIndexRegistration(t *testing.T) {
 	t.Run("table", func(t *testing.T) {
 		var first, second *IndexDef
 		tbl := DefineTable(new(Schema), "rows", testTableModel[User](), func(b *TableBuilder[ID]) {
+			b.SetStorageFormat(MsgPack)
 			first = b.AddIndex[string]("email", nil).IndexDef()
 			second = b.AddIndex[string]("name", nil).IndexDef()
 			assertRegistrationPanic(t, `table rows already has index named "email"`, func() {
@@ -96,6 +97,7 @@ func TestDuplicateIndexRegistration(t *testing.T) {
 		}
 		// Index names are local to a table, not to the schema.
 		DefineTable(tbl.schema, "other_rows", testTableModel[Post](), func(b *TableBuilder[string]) {
+			b.SetStorageFormat(MsgPack)
 			b.AddIndex[string]("email", nil).IndexDef()
 		}).TableDef()
 	})
@@ -125,9 +127,12 @@ func TestIndexCannotChangeTables(t *testing.T) {
 	s := new(Schema)
 	var index *IndexDef
 	first := DefineTable(s, "users", testTableModel[User](), func(b *TableBuilder[ID]) {
+		b.SetStorageFormat(MsgPack)
 		index = b.AddIndex[string]("name", nil).IndexDef()
 	}).TableDef()
-	second := DefineTable(s, "posts", testTableModel[Post](), func(*TableBuilder[string]) {}).TableDef()
+	second := DefineTable(s, "posts", testTableModel[Post](), func(b *TableBuilder[string]) {
+		b.SetStorageFormat(MsgPack)
+	}).TableDef()
 	assertRegistrationPanic(t, "already belongs", func() { second.addIndex(index) })
 	if index.Table() != first || first.IndexNamed("name") != index || second.IndexNamed("name") != nil || len(second.Indices()) != 0 {
 		t.Fatal("rejected reuse changed index owner or table registration")
@@ -135,36 +140,34 @@ func TestIndexCannotChangeTables(t *testing.T) {
 }
 
 func TestDefineTableModel(t *testing.T) {
-	model := testIndexAccess[User](indexName)
+	model := testPartialIndexAccess[User](indexName)
 	tbl := DefineTable(new(Schema), "users", model, func(b *TableBuilder[ID]) {
+		b.SetStorageFormat(MsgPack)
 		if b.tbl.Model() != model {
 			t.Fatal("model unavailable during configuration")
 		}
 	}).TableDef()
-	if tbl.Model() != model || tbl.projection == nil || tbl.binding != nil {
-		t.Fatal("default model access must preserve MessagePack storage")
+	if tbl.Model() != model || tbl.binding == nil || !tbl.binding.IsPartial() || tbl.StorageFormat() != MsgPack {
+		t.Fatal("partial model with MsgPack must use partial binding")
 	}
 	assertRegistrationPanic(t, "does not match primary key", func() {
 		DefineTable(new(Schema), "widgets", model, func(*TableBuilder[AB]) {}).TableDef()
 	})
-	assertRegistrationPanic(t, "model is required", func() {
-		DefineTable(new(Schema), "users", nil, func(b *TableBuilder[ID]) {
-			b.SetRecordStorage(RecordStorage{Format: Fast2})
-		}).TableDef()
-	})
 	assertRegistrationPanic(t, "non-nil native schema", func() {
 		DefineTable(new(Schema), "users", model, func(b *TableBuilder[ID]) {
+			b.SetStorageFormat(MsgPack)
 			b.SetNativeSchema(nil)
 		}).TableDef()
 	})
 	shared := tableNativeSchema{}
 	assertRegistrationPanic(t, "non-nil native schema", func() {
 		DefineTable(new(Schema), "users", model, func(b *TableBuilder[ID]) {
+			b.SetStorageFormat(MsgPack)
 			b.SetNativeSchema(shared)
 			b.SetNativeSchema(shared)
 		}).TableDef()
 	})
-	assertRegistrationPanic(t, "model is required", func() {
+	assertRegistrationPanic(t, "cannot use SetNativeSchema", func() {
 		DefineTable(new(Schema), "users", nil, func(b *TableBuilder[ID]) {
 			b.SetNativeSchema(shared)
 		}).TableDef()
@@ -173,14 +176,18 @@ func TestDefineTableModel(t *testing.T) {
 
 func testTableModel[Row any]() *kvo.Model {
 	s := kvo.NewSchema()
-	m := kvo.NewModel(s, kvo.NewEntityType(s, "row"), func(*kvo.ModelBuilder) {})
+	m := kvo.NewModel(s, kvo.NewEntityType(s, "row"), func(b *kvo.ModelBuilder) { b.Partial() })
 	m.RegisterNativeType(reflect.TypeFor[Row](), map[kvo.PropCode]string{})
 	return m
 }
 
 func TestDefineTableUsesFirstNativeBinding(t *testing.T) {
-	type first struct{ Key string }
-	type second struct{ Key uint64 }
+	type first struct {
+		Key string `msgpack:"-" kvo:"-"`
+	}
+	type second struct {
+		Key uint64 `msgpack:"-" kvo:"-"`
+	}
 	s := kvo.NewSchema()
 	model := kvo.NewModel(s, kvo.NewEntityType(s, "row"), func(*kvo.ModelBuilder) {})
 	assertRegistrationPanic(t, "registered native struct", func() { DefineTable(new(Schema), "rows", model, func(*TableBuilder[string]) {}).TableDef() })
@@ -194,7 +201,8 @@ func TestDefineTableUsesFirstNativeBinding(t *testing.T) {
 
 func TestTableBuilderIndexRegistration(t *testing.T) {
 	var byName, byID *IndexDef
-	tbl := DefineTable(new(Schema), "users", testIndexAccess[User](indexName), func(b *TableBuilder[ID]) {
+	tbl := DefineTable(new(Schema), "users", testPartialIndexAccess[User](indexName), func(b *TableBuilder[ID]) {
+		b.SetStorageFormat(MsgPack)
 		byName = b.AddIndex("name", func(_ *Tx, _ values.Value, row kvo.Record, yield func(string)) {
 			yield(row.Get(indexName))
 		}, IndexInitialFillModeBlocking, IndexOptDeprecatedUnique).IndexDef()

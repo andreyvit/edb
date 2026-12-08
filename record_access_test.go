@@ -32,8 +32,12 @@ func TestAccessOnlyTable(t *testing.T) {
 	count := kvo.NewIntType[int8]("count", nil)
 	kvo.NewProp(s, 3, "count", count, nil)
 	kvo.NewProp(s, 4, "history", kvo.MapOf(kvo.TMachineString, kvo.TInt64), nil)
-	kvo.NewModel(s, details, func(b *kvo.ModelBuilder) { b.Prop(s.MustPropByCode(3)) })
+	kvo.NewModel(s, details, func(b *kvo.ModelBuilder) {
+		b.Partial()
+		b.Prop(s.MustPropByCode(3))
+	})
 	m := kvo.NewModel(s, members, func(b *kvo.ModelBuilder) {
+		b.Partial()
 		b.Prop(s.MustPropByCode(1))
 		b.Prop(s.MustPropByCode(2))
 		b.Prop(s.MustPropByCode(4), kvo.KeepDictionaryZeroValues)
@@ -46,9 +50,10 @@ func TestAccessOnlyTable(t *testing.T) {
 		var idx *IndexDef
 		model := m
 		if !withKV {
-			model = testIndexAccess[accessMember](indexName)
+			model = testPartialIndexAccess[accessMember](indexName)
 		}
 		tbl := DefineTable[uint64](sc, "members", model, func(b *TableBuilder[uint64]) {
+			b.SetStorageFormat(MsgPack)
 			idx = b.AddIndex[string]("name", nil, IndexOptDeprecatedUnique).IndexDef()
 			if withKV {
 				b.SetIndexer(func(_ uint64, r kvo.Record, ib *IndexBuilder) { ib.Add(idx, string(r.GetValue(1).AsBytes())) })
