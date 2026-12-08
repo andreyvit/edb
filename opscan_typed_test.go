@@ -2,6 +2,7 @@ package edb
 
 import (
 	"iter"
+	"reflect"
 	"slices"
 	"testing"
 )
@@ -51,6 +52,16 @@ func testTypedScans[Key comparable](t *testing.T, format StorageFormat, first, s
 		check("index through", unique.Through(tx, "bob").Keys(), want[:2])
 		check("index before", unique.Before(tx, "bob").Keys(), want[:1])
 		check("index reverse", group.Exact(tx, "vip").Reversed().Keys(), []Key{second, first})
+		exact := group.Exact(tx, "vip")
+		check("key range", exact.KeyRange(second, third).Keys(), want[1:2])
+		check("key range reversed", exact.Reversed().KeyRange(first, second).Keys(), []Key{second, first})
+		check("key range inverted", exact.KeyRange(second, first).Keys(), nil)
+		check("key range leaves the original scan intact", exact.Keys(), want[:2])
+		nativeExact := rows.bindIndex[string](byGroup).Exact(tx, "vip")
+		got := slices.Collect(nativeExact.KeyRange(second, second).Rows())
+		if len(got) != 1 || got[0].Key != second || got[0].Name != "bob" {
+			t.Fatal("single-key row range should return only bob")
+		}
 		for key, r := range records.Scan(tx).Entries() {
 			if r.GetValue(1).AsString() != rows.Get(tx, key).Name {
 				t.Fatal("record entry key disagrees with row", key)
@@ -81,6 +92,34 @@ func testTypedScans[Key comparable](t *testing.T, format StorageFormat, first, s
 				break
 			}
 		}
+	})
+}
+
+func TestTypedKeyRangeRejectsInvalidScans(t *testing.T) {
+	db, rows, byName, byGroup := typedTestTable[ID](t, Fast2)
+	records := rows.Records()
+	group := records.bindIndex[string](byGroup)
+	db.Read(TxMetadata{}, func(tx *Tx) {
+		exactWithPrefix := ExactScan("vip")
+		exactWithPrefix.PrefixValue = reflect.ValueOf("vip")
+		exactWithPrefix.PrefixEls = 1
+		for _, tc := range []struct {
+			name string
+			scan RecordScan[ID]
+		}{
+			{"table", records.Exact(tx, 1)},
+			{"range", group.Range(tx, "vip", "vip")},
+			{"prefix", group.Prefix(tx, "vip", 1)},
+			{"exact with prefix", records.ScanIndexDef(tx, byGroup, exactWithPrefix)},
+			{"unique", records.bindIndex[string](byName).Exact(tx, "alice")},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				assertPanics(t, func() { tc.scan.KeyRange(1, 2) })
+			})
+		}
+		t.Run("zero primary key bound", func(t *testing.T) {
+			assertPanics(t, func() { group.Exact(tx, "vip").KeyRange(0, 2).Raw() })
+		})
 	})
 }
 

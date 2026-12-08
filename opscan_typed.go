@@ -1,8 +1,9 @@
 package edb
 
 import (
-	"github.com/andreyvit/evm/kvo"
 	"iter"
+
+	"github.com/andreyvit/evm/kvo"
 )
 
 // RecordScan is a reusable scan description. Each iteration opens a fresh
@@ -138,6 +139,33 @@ func (s RecordScan[Key]) Reversed() RecordScan[Key] {
 }
 func (s RowScan[Row, Key]) Reversed() RowScan[Row, Key] {
 	s.opt.Reverse = true
+	return s
+}
+
+// KeyRange returns a copy restricted to primary keys between lower and upper,
+// inclusive, in the table's encoded key order. Bounds must be nonzero.
+// Inverted bounds match no rows. KeyRange panics unless the scan matches an
+// exact key on a non-unique index.
+func (s RecordScan[Key]) KeyRange(lower, upper Key) RecordScan[Key] {
+	s.typedScan = s.typedScan.keyRange(lower, upper)
+	return s
+}
+
+// KeyRange restricts the primary keys of an exact index scan.
+// See [RecordScan.KeyRange] for bounds and index requirements.
+func (s RowScan[Row, Key]) KeyRange(lower, upper Key) RowScan[Row, Key] {
+	s.typedScan = s.typedScan.keyRange(lower, upper)
+	return s
+}
+
+func (s typedScan[Key]) keyRange(lower, upper Key) typedScan[Key] {
+	if s.index == nil || s.opt.Method != ScanMethodExact || s.opt.PrefixValue.IsValid() {
+		panic("KeyRange needs an ExactIndexScan")
+	}
+	if s.index.IsUnique() {
+		panic("KeyRange does not support unique index " + s.index.FullName())
+	}
+	s.opt = s.opt.PrimaryKeyRange(lower, upper, true, true)
 	return s
 }
 
